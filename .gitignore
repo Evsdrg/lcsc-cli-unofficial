@@ -1,0 +1,6 @@
+# 构建产物
+/lcsc-cli
+/lcsc-cli.exe
+/dist/
+*.tmp
+err.txt

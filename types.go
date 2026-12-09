@@ -1,0 +1,90 @@
+package main
+
+// PriceBreak 阶梯价格。EndNumber == -1 表示该档无上限。
+type PriceBreak struct {
+	StartNumber int64   `json:"startNumber"`
+	EndNumber   int64   `json:"endNumber"`
+	Price       float64 `json:"price"`
+}
+
+// SearchProduct 搜索接口返回的单个条目（该接口不含可靠价格/库存）。
+type SearchProduct struct {
+	ID            int64        `json:"id"`
+	ProductSignID string       `json:"productSignId"`
+	Code          string       `json:"code"`
+	Model         string       `json:"model"`
+	Name          string       `json:"name"`
+	BrandName     string       `json:"brandName"`
+	Standard      string       `json:"standard"`
+	CatalogID     int64        `json:"catalogId"`
+	CatalogName   string       `json:"catalogName"`
+	Image         string       `json:"image"`
+	StockNumber   *int64       `json:"stockNumber"`
+	TotalStock    int64        `json:"totalStockNumber"`
+	StockStatus   string       `json:"productStockStatus"`
+	PriceList     []PriceBreak `json:"priceList"`
+}
+
+// Product 列表接口返回的条目（含可靠库存与阶梯价）。
+type Product struct {
+	ID            int64        `json:"id"`
+	ProductSignID string       `json:"productSignId"`
+	Code          string       `json:"code"`
+	Model         string       `json:"model"`
+	BrandName     string       `json:"brandName"`
+	Standard      string       `json:"standard"`
+	CatalogID     int64        `json:"catalogId"`
+	CatalogName   string       `json:"catalogName"`
+	TotalStock    int64        `json:"totalStockNumber"`
+	StockUnit     string       `json:"stockUnit"`
+	PackageUnit   string       `json:"packageUnit"`
+	PackageNumber int64        `json:"packageNumber"`
+	MinBuyNumber  int64        `json:"minBuyNumber"`
+	PriceList     []PriceBreak `json:"priceList"`
+}
+
+// Detail 型号详情（参数表 + 数据手册）。
+type Detail struct {
+	Code        string                 `json:"code"`
+	Model       string                 `json:"model"`
+	Name        string                 `json:"name"`
+	BrandName   string                 `json:"brandName"`
+	Standard    string                 `json:"standard"`
+	CatalogID   int64                  `json:"catalogId"`
+	CatalogName string                 `json:"catalogName"`
+	Image       string                 `json:"image"`
+	PdfURL      string                 `json:"pdfUrl"`
+	Param       map[string]interface{} `json:"param"`
+	TotalStock  int64                  `json:"totalStockNumber"`
+	StockUnit   string                 `json:"stockUnit"`
+	PriceList   []PriceBreak           `json:"priceList"`
+}
+
+// Substitute 替代料条目。
+type Substitute struct {
+	ProductCode   string   `json:"productCode"`
+	ProductSignID string   `json:"productSignId"`
+	ProductModel  string   `json:"productModel"`
+	BrandName     string   `json:"brandName"`
+	CatalogName   string   `json:"catalogName"`
+	EncapStandard string   `json:"encapStandard"`
+	ProductDesc   string   `json:"productDesc"`
+	SimScore      float64  `json:"simScore"`
+	SubLabel      []string `json:"subLabel"`
+}
+
+// 内部：通用响应包装（泛型版见 client.go 的 apiResponse[T]）
+type searchResult struct {
+	ProductList []SearchProduct `json:"productList"`
+}
+
+type listResult struct {
+	ProductList []Product `json:"productList"`
+}
+
+type subResult struct {
+	SubList struct {
+		Domestic []Substitute `json:"domestic"`
+		Overseas []Substitute `json:"overseas"`
+	} `json:"subList"`
+}
