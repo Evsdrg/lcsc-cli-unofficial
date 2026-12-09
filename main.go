@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"text/tabwriter"
 )
 
@@ -17,7 +18,12 @@ const usage = `lcsc-cli — 立创商城元器件查询（只读，非官方接�
 用法:
   lcsc-cli search <关键词>                 按型号/关键词/C编号搜索（自动带库存与起价）
   lcsc-cli part <C编号|型号>               单料详情（参数/阶梯价/库存/数据手册）
-  lcsc-cli substitute <C编号>              查替代料
+  lcsc-cli substitute <C编号> [--price]       查替代料（--price 附库存/起价对比）
+  lcsc-cli resolve <型号|C编号> [--all]        型号→全部候选 C 号（品牌/封装/库存/价格对比）
+  lcsc-cli pdf <C编号|型号> [--type spec|cert|all] [--out 目录] [--list]
+                                            下载数据手册/认证/材料声明
+  lcsc-cli eda <C编号|型号> [--what symbol|footprint|both] [--out 目录]
+                                            导出 EasyEDA 符号/封装 JSON
   lcsc-cli filter --catalog <id> [条件...] 按分类+条件筛选（品牌/封装/参数/价格/包装）
   lcsc-cli catalogs [--match 名称]         查看分类树（找 catalog id）
   lcsc-cli bom [文件] [--qty N]            批量查 BOM（每行 C编号 [数量]；- 或省略读 stdin）
@@ -66,6 +72,12 @@ type flags struct {
 	facets   bool
 	match    string
 	qty      int
+	ptype    string
+	out      string
+	list     bool
+	all      bool
+	what     string
+	price    bool
 }
 
 func main() { os.Exit(run(os.Args[1:])) }
@@ -167,6 +179,24 @@ func run(args []string) int {
 			if v, ok := take(); ok {
 				f.qty, _ = strconv.Atoi(v)
 			}
+		case a == "--type":
+			if v, ok := take(); ok {
+				f.ptype = v
+			}
+		case a == "--out":
+			if v, ok := take(); ok {
+				f.out = v
+			}
+		case a == "--list":
+			f.list = true
+		case a == "--all":
+			f.all = true
+		case a == "--price":
+			f.price = true
+		case a == "--what":
+			if v, ok := take(); ok {
+				f.what = v
+			}
 		case a == "--brand":
 			if v, ok := take(); ok {
 				f.brands = append(f.brands, splitCSV(v)...)
@@ -237,6 +267,12 @@ func run(args []string) int {
 			file = pos[0]
 		}
 		return cmdBom(ctx, c, file, f.qty, f.json)
+	case "pdf":
+		return cmdPDF(ctx, c, query, f)
+	case "resolve":
+		return cmdResolve(ctx, c, query, f)
+	case "eda":
+		return cmdEDA(ctx, c, query, f)
 	default:
 		fmt.Fprintf(os.Stderr, "未知子命令: %s\n", cmd)
 		return 1
@@ -276,15 +312,18 @@ func cmdSearch(ctx context.Context, c *Client, query string, f flags) int {
 }
 
 type searchRow struct {
-	Code        string       `json:"code"`
-	Model       string       `json:"model"`
-	Brand       string       `json:"brand"`
-	Package     string       `json:"package"`
-	CatalogID   int64        `json:"catalogId"`
-	Stock       int64        `json:"stock"`
-	HasPrice    bool         `json:"hasPrice"`
-	PriceBreaks []PriceBreak `json:"priceBreaks,omitempty"`
-	PriceText   string       `json:"-"`
+	Code          string       `json:"code"`
+	Model         string       `json:"model"`
+	Brand         string       `json:"brand"`
+	Package       string       `json:"package"`
+	CatalogID     int64        `json:"catalogId"`
+	Stock         int64        `json:"stock"`
+	StockUnit     string       `json:"stockUnit,omitempty"`
+	PackageUnit   string       `json:"packageUnit,omitempty"`
+	PackageNumber int64        `json:"packageNumber,omitempty"`
+	HasPrice      bool         `json:"hasPrice"`
+	PriceBreaks   []PriceBreak `json:"priceBreaks,omitempty"`
+	PriceText     string       `json:"-"`
 }
 
 func enrichSearch(ctx context.Context, c *Client, query string, items []SearchProduct, f flags) []searchRow {
@@ -309,6 +348,7 @@ func enrichSearch(ctx context.Context, c *Client, query string, items []SearchPr
 		r := searchRow{Code: it.Code, Model: it.Model, Brand: it.BrandName, Package: it.Standard, CatalogID: it.CatalogID, PriceText: "-"}
 		if p, ok := byCode[strings.ToUpper(it.Code)]; ok {
 			r.Stock, r.PriceBreaks, r.HasPrice, r.PriceText = p.TotalStock, p.PriceList, true, firstPrice(p.PriceList)
+			r.StockUnit, r.PackageUnit, r.PackageNumber = p.StockUnit, p.PackageUnit, p.PackageNumber
 		}
 		rows = append(rows, r)
 	}
@@ -539,14 +579,71 @@ func cmdSubstitute(ctx context.Context, c *Client, query string, f flags) int {
 	if len(subs) == 0 {
 		return failEmpty()
 	}
+
+	// --price：并发补全每条替代料的库存与起价（带缓存，轻量）
+	type subRow struct {
+		Substitute
+		Stock     *int64   `json:"stock,omitempty"`
+		UnitPrice *float64 `json:"unitPrice,omitempty"`
+	}
+	var rows []subRow
+	var origPrice float64
+	if f.price {
+		if op, err := resolveProduct(ctx, c, code); err == nil && op != nil {
+			origPrice = priceAtQty(op.PriceList, 1)
+		}
+		rows = make([]subRow, len(subs))
+		sem := make(chan struct{}, 5)
+		var wg sync.WaitGroup
+		for i, s := range subs {
+			rows[i] = subRow{Substitute: s}
+			wg.Add(1)
+			go func(i int, code string) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				if p, err := resolveProduct(ctx, c, code); err == nil && p != nil {
+					st := p.TotalStock
+					pr := priceAtQty(p.PriceList, 1)
+					rows[i].Stock = &st
+					rows[i].UnitPrice = &pr
+				}
+			}(i, s.ProductCode)
+		}
+		wg.Wait()
+	} else {
+		rows = make([]subRow, len(subs))
+		for i, s := range subs {
+			rows[i] = subRow{Substitute: s}
+		}
+	}
+
 	if f.json {
-		emitJSON(subs)
+		emitJSON(map[string]interface{}{"code": code, "originalPrice": origPrice, "substitutes": rows})
 		return 0
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "C编号\t型号\t品牌\t封装\t相似度\t标签")
-	for _, s := range subs {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%.0f\t%s\n", s.ProductCode, s.ProductModel, s.BrandName, s.EncapStandard, s.SimScore, strings.Join(s.SubLabel, ","))
+	if f.price {
+		if origPrice > 0 {
+			fmt.Printf("原型号 %s 起价 ¥%.4f（下方为替代料对比）\n", code, origPrice)
+		}
+		fmt.Fprintln(tw, "C编号\t型号\t品牌\t封装\t相似度\t库存\t起价\t标签")
+		for _, r := range rows {
+			stock, price := "?", "?"
+			if r.Stock != nil {
+				stock = itoa64(*r.Stock)
+			}
+			if r.UnitPrice != nil {
+				price = fmt.Sprintf("%.4f", *r.UnitPrice)
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%.0f\t%s\t%s\t%s\n",
+				r.ProductCode, r.ProductModel, r.BrandName, r.EncapStandard, r.SimScore, stock, price, strings.Join(r.SubLabel, ","))
+		}
+	} else {
+		fmt.Fprintln(tw, "C编号\t型号\t品牌\t封装\t相似度\t标签")
+		for _, r := range rows {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%.0f\t%s\n", r.ProductCode, r.ProductModel, r.BrandName, r.EncapStandard, r.SimScore, strings.Join(r.SubLabel, ","))
+		}
 	}
 	tw.Flush()
 	return 0

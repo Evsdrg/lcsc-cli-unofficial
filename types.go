@@ -145,3 +145,22 @@ type subResult struct {
 type catalogBrandResult struct {
 	CatalogList []CatalogNode `json:"catalogList"`
 }
+
+// PDFFile 是一个可下载的附件（规格书/认证/材料声明）。
+type PDFFile struct {
+	Category string `json:"category"` // spec | cert
+	Name     string `json:"name"`
+	URL      string `json:"url"` // 完整下载地址
+}
+
+// pdfAnnexResult 对应 showProductPDFAndPCB 的 result。
+type pdfAnnexResult struct {
+	FileTypeVOList []struct {
+		FileType     string `json:"fileType"`
+		DetailVOList []struct {
+			FileName string `json:"fileName"`
+			FileURL  string `json:"fileUrl"`
+			URLSign  string `json:"urlSign"`
+		} `json:"detailVOList"`
+	} `json:"fileTypeVOList"`
+}

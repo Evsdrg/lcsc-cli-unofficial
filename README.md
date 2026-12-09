@@ -10,7 +10,10 @@
 |---|---|
 | `search` | 关键词/C编号搜索，自动补全库存与起价 |
 | `part` | 单料详情：参数表、阶梯价、库存(江苏/广东仓)、最小包装、券、交期、数据手册 |
-| `substitute` | 替代料（含相似度、标签，国产+海外） |
+| `substitute` | 替代料（含相似度、标签，国产+海外）；`--price` 附库存/价格对比 |
+| `resolve` | 型号→全部候选 C 号（品牌/封装/包装/库存/价格对比，解决同型号多 C 号） |
+| `pdf` | 下载数据手册/认证/材料声明（`--type spec|cert|all`） |
+| `eda` | 导出 EasyEDA 符号/封装 JSON（含 3D 模型名） |
 | `filter` | 按分类 + 条件筛选（品牌/封装/参数/价格/包装），`--facets` 列出可选值 |
 | `catalogs` | 分类树，查 catalog id |
 | `bom` | 批量查 BOM：按数量取阶梯价、算整单金额 |
@@ -30,7 +33,10 @@ make dist         # 交叉编译到 dist/（linux/darwin/windows × amd64/arm64�
 ```bash
 lcsc-cli search "STM32F103" --limit 5
 lcsc-cli part C8734
-lcsc-cli substitute C8734
+lcsc-cli substitute C8734 --price
+lcsc-cli resolve LM358
+lcsc-cli pdf C8734 --type all --out ./docs
+lcsc-cli eda C8734 --out ./eda
 lcsc-cli catalogs --match 单片机
 lcsc-cli filter --catalog 11329 --brand 74 --package "LQFP-48(7x7)" --limit 5
 lcsc-cli filter --catalog 11329 --param "CPU内核=ARM Cortex-M7" --facets
@@ -83,6 +89,9 @@ lcsc-cli cache clear
 | `search` | `so.szlcsc.com/phone/p/product/search`（列表+catalogId）→ `list.szlcsc.com/phone/p/product/list?catalog=...`（补库存/阶梯价） |
 | `part` | 搜索定位 → `item.szlcsc.com/phone/p/{productSignId}`（参数/PDF）+ list 补价 |
 | `substitute` | `icsearch.szlcsc.com/phone/p/sub/list?mainCode=Cxxx` |
+| `resolve` | 搜索接口 + 按 catalogId 回查 list 补价（同型号多 C 号消歧） |
+| `pdf` | 详情 `pdfUrl` → `atta.szlcsc.com/<pdfUrl>`；认证走 PC 页 `item.szlcsc.com/<id>.html` 提 `pdfDESProductId` → `so.szlcsc.com/product/showProductPDFAndPCB` |
+| `eda` | `easyeda.com/api/products/<C号>/components?version=6.5.42`（符号 dataStr + 封装 packageDetail） |
 | `filter` | `list.szlcsc.com/phone/p/product/list`，facet 来自返回的 `groupBrand/groupStandard/paramList` |
 | `catalogs` | `so.szlcsc.com/phone/p/catalog/brand/list` |
 | 登录校验 | `passport.jlc.com/api/cas/sso/get-user-info`（POST `{"appId":"LC_PUB"}`） |
@@ -105,6 +114,9 @@ config.go    配置 + 首次运行归档询问
 cookies.go   Cookie 持久化
 login.go     登录导入 / status / logout
 bom.go       BOM 批量查询
+resolve.go   型号→C号解析
+pdf.go       数据手册/认证下载
+eda.go       EasyEDA 符号/封装导出
 types.go     数据结构
 util.go      小工具
 SKILL.md     agent skill 定义
