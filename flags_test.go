@@ -1,0 +1,88 @@
+package main
+
+import "testing"
+
+func TestParseFlagsBasic(t *testing.T) {
+	f, pos, code := parseFlags([]string{"STM32F103", "--limit", "5", "--json", "--stock"})
+	if code != 0 {
+		t.Fatalf("code=%d", code)
+	}
+	if len(pos) != 1 || pos[0] != "STM32F103" {
+		t.Fatalf("pos=%v", pos)
+	}
+	if f.limit != 5 || !f.json || !f.stock {
+		t.Fatalf("f=%+v", f)
+	}
+}
+
+func TestParseFlagsEqualsForm(t *testing.T) {
+	f, pos, code := parseFlags([]string{"--limit=7", "--catalog=11329", "--sort=8", "keyword"})
+	if code != 0 {
+		t.Fatalf("code=%d", code)
+	}
+	if f.limit != 7 || f.catalog != 11329 || f.sort != 8 {
+		t.Fatalf("f=%+v", f)
+	}
+	if len(pos) != 1 || pos[0] != "keyword" {
+		t.Fatalf("pos=%v", pos)
+	}
+}
+
+func TestParseFlagsDefaults(t *testing.T) {
+	f, _, code := parseFlags(nil)
+	if code != 0 {
+		t.Fatalf("code=%d", code)
+	}
+	if f.limit != 10 || f.page != 1 || f.qty != 1 {
+		t.Fatalf("默认值错误: %+v", f)
+	}
+}
+
+func TestParseFlagsCSVAndAppend(t *testing.T) {
+	f, _, code := parseFlags([]string{"--brand", "74,169", "--brand", "134", "--package", "SOIC-8", "--param", "a=1", "--param", "b=2"})
+	if code != 0 {
+		t.Fatalf("code=%d", code)
+	}
+	if len(f.brands) != 3 || f.brands[0] != "74" || f.brands[2] != "134" {
+		t.Fatalf("brands=%v", f.brands)
+	}
+	if len(f.packages) != 1 || f.packages[0] != "SOIC-8" {
+		t.Fatalf("packages=%v", f.packages)
+	}
+	if len(f.params) != 2 || f.params[1] != "b=2" {
+		t.Fatalf("params=%v", f.params)
+	}
+}
+
+func TestParseFlagsUnknown(t *testing.T) {
+	_, _, code := parseFlags([]string{"--bogus", "x"})
+	if code != 1 {
+		t.Fatalf("未知参数应返回 1, got %d", code)
+	}
+}
+
+func TestParseFlagsMissingValue(t *testing.T) {
+	_, _, code := parseFlags([]string{"--limit"})
+	if code != 1 {
+		t.Fatalf("缺值应返回 1, got %d", code)
+	}
+}
+
+func TestParseFlagsValueLooksLikeFlag(t *testing.T) {
+	// --limit 后跟一个以 -- 开头的值：当前实现会把它当值消费（Atoi 失败=0），
+	// 这是可接受的；只验证不 panic 且不吞掉后续位置参数以外的东西。
+	f, _, code := parseFlags([]string{"--limit", "--json"})
+	if code != 0 {
+		t.Fatalf("code=%d", code)
+	}
+	if f.limit != 0 {
+		t.Fatalf("limit 应为 0（--json 无法转 int）, got %d", f.limit)
+	}
+}
+
+func TestParseFlagsFloat(t *testing.T) {
+	f, _, code := parseFlags([]string{"--minprice", "0.5", "--maxprice=2.5"})
+	if code != 0 || f.minPrice != 0.5 || f.maxPrice != 2.5 {
+		t.Fatalf("code=%d f=%+v", code, f)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -33,8 +34,9 @@ type Client struct {
 	cookies *CookieStore
 	// loginHeaders 由外部（登录会话）注入，附加到业务请求。
 	loginHeaders map[string]string
-	// warned 记录本次进程内已提醒过的过期 key，避免重复刷屏。
-	warned map[string]bool
+	// warnedOnce 记录本次进程是否已提醒过过期（并发安全），避免重复刷屏。
+	warnMu     sync.Mutex
+	warnedOnce bool
 }
 
 func NewClient(cfg Config) *Client {
@@ -43,7 +45,6 @@ func NewClient(cfg Config) *Client {
 		UA:      mobileUA,
 		store:   OpenStore(cfg),
 		cookies: NewCookieStore(),
-		warned:  map[string]bool{},
 	}
 }
 
@@ -151,11 +152,14 @@ func (c *Client) fetch(ctx context.Context, method, u string, body []byte, extra
 }
 
 // warnStale 在 stderr 提示缓存过期（不污染 --json 的 stdout）。每次进程只提醒一次，避免刷屏。
-func (c *Client) warnStale(key string, fetchedAt int64) {
-	if c.warned["_all"] {
+func (c *Client) warnStale(_ string, fetchedAt int64) {
+	c.warnMu.Lock()
+	if c.warnedOnce {
+		c.warnMu.Unlock()
 		return
 	}
-	c.warned["_all"] = true
+	c.warnedOnce = true
+	c.warnMu.Unlock()
 	age := time.Since(time.Unix(fetchedAt, 0))
 	fmt.Fprintf(os.Stderr, "⚠ 数据已过期（缓存于 %s 前），建议拉新数据：lcsc-cli config set stale_mode revalidate 或 lcsc-cli cache clear\n", humanDur(age))
 }

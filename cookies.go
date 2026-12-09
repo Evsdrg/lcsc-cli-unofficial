@@ -115,7 +115,10 @@ func (s *CookieStore) Clear() error {
 	s.mu.Lock()
 	s.data = map[string]map[string]string{}
 	s.mu.Unlock()
-	return os.Remove(s.path)
+	if err := os.Remove(s.path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 func domainMatches(host, domain string) bool {

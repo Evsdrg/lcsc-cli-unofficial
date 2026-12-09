@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -32,6 +33,10 @@ func dbPath() string { return filepath.Join(configDir(), "cache.db") }
 func OpenStore(cfg Config) *Store {
 	s := &Store{enabled: cfg.ArchiveEnabled, ttl: time.Duration(cfg.TTLHours * float64(time.Hour)), staleMode: cfg.StaleMode}
 	if !s.enabled {
+		return s
+	}
+	if err := os.MkdirAll(filepath.Dir(dbPath()), 0o700); err != nil {
+		s.enabled = false
 		return s
 	}
 	db, err := sql.Open("sqlite", dbPath())

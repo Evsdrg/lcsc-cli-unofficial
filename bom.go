@@ -119,7 +119,7 @@ func resolveProduct(ctx context.Context, c *Client, code string) (*Product, erro
 	if err != nil {
 		return nil, err
 	}
-	if p := pickExactProduct(prods, code); p != nil {
+	if p := pickExact(prods, code); p != nil {
 		return p, nil
 	}
 	return nil, nil

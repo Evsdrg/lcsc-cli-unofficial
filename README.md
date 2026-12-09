@@ -107,20 +107,40 @@ lcsc-cli cache clear
 ## 目录结构
 
 ```
-main.go      CLI 入口、参数解析、子命令、表格/JSON 输出
+main.go      CLI 入口、子命令分发、usage
+flags.go     表驱动参数解析（统一 --k v / --k=v）
 client.go    立创接口封装（HTTP + 缓存三态 + Cookie + 筛选 + 分类 + 登录校验）
 store.go     SQLite 缓存/归档存储
 config.go    配置 + 首次运行归档询问
 cookies.go   Cookie 持久化
+output.go    表格/JSON 输出 + 泛型 pickExact 等公用辅助
+cmd_search.go   search / filter
+cmd_part.go     part / substitute
+cmd_catalogs.go catalogs / resolve
 login.go     登录导入 / status / logout
 bom.go       BOM 批量查询
-resolve.go   型号→C号解析
 pdf.go       数据手册/认证下载
 eda.go       EasyEDA 符号/封装导出
 types.go     数据结构
-util.go      小工具
+util.go      小工具（C 编号正则、格式化）
+*_test.go    单元测试（util/flags/store/cookies/config/client）
 SKILL.md     agent skill 定义
 ```
+
+## 开发
+
+```bash
+make build      # 构建
+make test       # 单元测试
+make race       # 并发竞态检测（需 gcc）
+make cover      # 覆盖率
+make vet        # go vet
+make fmt        # gofmt
+make dist       # 交叉编译
+```
+
+测试覆盖核心纯逻辑（参数解析、缓存三态、SQLite 存储、Cookie、配置、价格阶梯、TTL 判定等）；
+命令层依赖实时网络，通过冒烟测试验证。
 
 ## License
 
