@@ -27,6 +27,7 @@ lcsc-cli filter --catalog <id> [--brand id,id] [--package 封装] [--param "名=
 lcsc-cli catalogs [--match 名称] [--json]
 lcsc-cli bom [文件|-] [--qty N] [--json]      # 每行 "C编号 [数量]"，省略/- 读 stdin
 lcsc-cli status / login / logout / cache clear
+lcsc-cli config show | config set <archive_enabled|stale_mode|ttl_hours> <值>
 ```
 
 - `search`：关键词或 C 编号搜索，**自动补全库存与起价**（内部按分类回查价格接口）。
@@ -55,11 +56,28 @@ lcsc-cli status
 也可手工粘贴：`lcsc-cli login --cookie "k=v; k2=v2" --domain szlcsc.com`。
 Cookie 存于 `~/.config/lcsc-cli/cookies.json`（0600），`logout` 清除。
 
-## 缓存
+## 缓存 / 归档（重要）
 
-价格/库存默认缓存 **10 分钟**，详情 **24 小时**，分类树 **7 天**（`~/.cache/lcsc-cli/cache.json`）。
-`--json` 与所有命令共用同一缓存。批量查同一料不会重复打接口，可显著降低风控触发。
-调参：`LCSC_CACHE_TTL=30`（分钟，覆盖价格库存 TTL）；`LCSC_NO_CACHE=1` 禁用；`lcsc-cli cache clear` 清空。
+价格/库存默认缓存 **24 小时**（`ttl_hours`），详情 24 小时，分类树 7 天。缓存存放在**本地 SQLite**（`~/.config/lcsc-cli/cache.db`）。
+
+**过期不删除，而是归档**（保留在库里可离线/追溯），并按 `stale_mode` 处理：
+
+- `serve-stale`（默认）：过期后**仍返回旧数据**，并在 stderr 提示「数据已过期，建议拉新」（不影响 `--json` 的 stdout）。
+- `revalidate`：过期即**拉新**，成功则更新；拉取失败则回退旧数据并提示。
+
+**首次运行**会询问「是否启用本地数据库归档」（非交互/agent 环境默认启用并在 stderr 提示）。
+
+配置：
+
+```bash
+lcsc-cli config show
+lcsc-cli config set ttl_hours 24            # 价格库存缓存时长（小时）
+lcsc-cli config set stale_mode revalidate  # 过期即拉新（默认 serve-stale）
+lcsc-cli config set archive_enabled false  # 关闭归档（仅内存缓存，不落盘）
+lcsc-cli cache clear                       # 清空缓存表
+```
+
+批量查同一料不重复打接口，显著降低风控触发。
 
 ## 输出字段（--json）
 

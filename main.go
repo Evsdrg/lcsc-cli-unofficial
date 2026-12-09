@@ -24,6 +24,7 @@ const usage = `lcsc-cli — 立创商城元器件查询（只读，非官方接�
   lcsc-cli login --from-browser [会话]     从已登录浏览器导入 Cookie（复用登录态）
   lcsc-cli logout                          清除登录 Cookie
   lcsc-cli status                          查看登录态/缓存/Cookie
+  lcsc-cli config show|set <k> <v>         配置（archive_enabled / stale_mode / ttl_hours）
   lcsc-cli cache clear                     清空本地缓存
 
 通用参数:
@@ -79,17 +80,30 @@ func run(args []string) int {
 	}
 	cmd := args[0]
 
+	cfg, cfgExists := LoadConfig()
+
+	// meta 命令（config/login/logout/cache）不需要首运行询问；其余命令首次运行时询问。
+	switch cmd {
+	case "config", "login", "logout", "cache":
+	default:
+		cfg = InitIfNeeded(cfg, cfgExists)
+	}
+
 	// 这些子命令自带参数，跳过通用 flag 解析，直接分发。
 	switch cmd {
+	case "config":
+		return cmdConfig(cfg, args[1:])
 	case "login":
 		return cmdLogin(context.Background(), args[1:])
 	case "logout":
 		return cmdLogout()
 	case "status":
-		return cmdStatus(context.Background())
+		return cmdStatus(context.Background(), cfg)
 	case "cache":
 		if len(args) > 1 && args[1] == "clear" {
-			if err := NewClient().cache.Clear(); err != nil && !os.IsNotExist(err) {
+			c := NewClient(cfg)
+			defer c.Close()
+			if err := c.store.Clear(); err != nil && !os.IsNotExist(err) {
 				return failErr(err)
 			}
 			fmt.Println("缓存已清空")
@@ -202,8 +216,8 @@ func run(args []string) int {
 	}
 
 	ctx := context.Background()
-	c := NewClient()
-	defer c.cache.flush()
+	c := NewClient(cfg)
+	defer c.Close()
 	query := strings.Join(pos, " ")
 
 	switch cmd {

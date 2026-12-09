@@ -148,7 +148,9 @@ func cmdLogin(ctx context.Context, args []string) int {
 
 // verifyLogin 校验并打印登录态。
 func verifyLogin(ctx context.Context) {
-	c := NewClient()
+	cfg, _ := LoadConfig()
+	c := NewClient(cfg)
+	defer c.Close()
 	ok, data, err := c.LoginStatus(ctx)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "登录态校验失败: %v\n", err)
@@ -176,8 +178,9 @@ func ifStr(cond bool, s string) string {
 }
 
 // cmdStatus 展示登录态、缓存、Cookie 概览。
-func cmdStatus(ctx context.Context) int {
-	c := NewClient()
+func cmdStatus(ctx context.Context, cfg Config) int {
+	c := NewClient(cfg)
+	defer c.Close()
 	ok, data, err := c.LoginStatus(ctx)
 	loginStr := "未登录"
 	if err != nil {
@@ -190,12 +193,13 @@ func cmdStatus(ctx context.Context) int {
 	}
 	fmt.Printf("登录态: %s\n", loginStr)
 
-	n, path := c.cache.Stats()
-	enabled := "开启"
-	if os.Getenv("LCSC_NO_CACHE") != "" {
-		enabled = "关闭(LCSC_NO_CACHE)"
+	if c.store.Enabled() {
+		total, fresh := c.store.Stats()
+		fmt.Printf("缓存: 开启（SQLite 归档），%d 条（其中 %d 条在有效期内），%s\n", total, fresh, dbPath())
+		fmt.Printf("策略: TTL %gh，过期后 %s\n", cfg.TTLHours, staleModeDesc(cfg.StaleMode))
+	} else {
+		fmt.Println("缓存: 关闭（数据库归档未启用，仅内存缓存）")
 	}
-	fmt.Printf("缓存: %s，%d 条，%s\n", enabled, n, path)
 
 	sum := c.cookies.Summary()
 	if len(sum) == 0 {

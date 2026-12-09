@@ -3,11 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
@@ -22,24 +25,29 @@ const (
 	mobileUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Html5Plus/1.0 (Immersed/20) uni-app"
 )
 
-// Client 封装立创商城移动端只读接口，带磁盘缓存与登录态 Cookie。
+// Client 封装立创商城移动端只读接口，带 SQLite 缓存/归档与登录态 Cookie。
 type Client struct {
 	http    *http.Client
 	UA      string
-	cache   *Cache
+	store   *Store
 	cookies *CookieStore
-	// loginHeaders 由外部（登录会话）注入，附加到业务请求（如 x-lc-accesstoken）。
+	// loginHeaders 由外部（登录会话）注入，附加到业务请求。
 	loginHeaders map[string]string
+	// warned 记录本次进程内已提醒过的过期 key，避免重复刷屏。
+	warned map[string]bool
 }
 
-func NewClient() *Client {
+func NewClient(cfg Config) *Client {
 	return &Client{
 		http:    &http.Client{Timeout: 20 * time.Second},
 		UA:      mobileUA,
-		cache:   NewCache(),
+		store:   OpenStore(cfg),
 		cookies: NewCookieStore(),
+		warned:  map[string]bool{},
 	}
 }
+
+func (c *Client) Close() { c.store.Close() }
 
 // apiResponse 是立创接口的通用外层：{code,msg,result}。
 type apiResponse[T any] struct {
@@ -48,6 +56,7 @@ type apiResponse[T any] struct {
 	Result T      `json:"result"`
 }
 
+// do 执行请求，非 200 视为错误。
 func (c *Client) do(ctx context.Context, method, rawurl string, params url.Values, body []byte, extraHeaders map[string]string) ([]byte, error) {
 	respBody, status, err := c.doRaw(ctx, method, rawurl, params, body, extraHeaders)
 	if err != nil {
@@ -59,21 +68,50 @@ func (c *Client) do(ctx context.Context, method, rawurl string, params url.Value
 	return respBody, nil
 }
 
-// doRaw 执行请求并返回 body+状态码（不把非 200 当错误，供需要读 401 等状态的调用方使用）。
+// doRaw 执行请求，带缓存三态逻辑：
+//   - 新鲜：直接返回缓存；
+//   - 过期 + serve-stale：返回旧数据并在 stderr 提醒；
+//   - 过期 + revalidate：拉新，成功则更新；失败则回退旧数据并提醒。
 func (c *Client) doRaw(ctx context.Context, method, rawurl string, params url.Values, body []byte, extraHeaders map[string]string) ([]byte, int, error) {
 	u := rawurl
 	if len(params) > 0 {
 		u = rawurl + "?" + params.Encode()
 	}
-	// 缓存命中（仅 GET）
-	cacheKeyStr := ""
-	if method == http.MethodGet && c.cache != nil {
-		cacheKeyStr = cacheKey(u, nil)
-		if b, ok := c.cache.Get(cacheKeyStr); ok {
-			return b, http.StatusOK, nil
+	isGet := method == http.MethodGet
+	key := ""
+	if isGet && c.store.Enabled() {
+		key = cacheKey(u)
+		if e, ok := c.store.Get(key); ok {
+			if e.ExpiresAt > time.Now().Unix() {
+				return e.Body, http.StatusOK, nil // 新鲜
+			}
+			// 已过期
+			if c.store.staleMode == "revalidate" {
+				nb, status, err := c.fetch(ctx, method, u, body, extraHeaders)
+				if err == nil && status == http.StatusOK {
+					c.store.Put(key, nb, ttlFor(u, c.store.ttl))
+					return nb, status, nil
+				}
+				c.warnStale(key, e.FetchedAt) // 拉新失败，回退旧数据
+				return e.Body, http.StatusOK, nil
+			}
+			c.warnStale(key, e.FetchedAt) // serve-stale
+			return e.Body, http.StatusOK, nil
 		}
 	}
 
+	respBody, status, err := c.fetch(ctx, method, u, body, extraHeaders)
+	if err != nil {
+		return nil, status, err
+	}
+	if status == http.StatusOK && isGet && c.store.Enabled() && key != "" {
+		c.store.Put(key, respBody, ttlFor(u, c.store.ttl))
+	}
+	return respBody, status, nil
+}
+
+// fetch 实际发出 HTTP 请求（含 UA/Cookie/登录头），并更新 Cookie。
+func (c *Client) fetch(ctx context.Context, method, u string, body []byte, extraHeaders map[string]string) ([]byte, int, error) {
 	req, err := http.NewRequestWithContext(ctx, method, u, bytes.NewReader(body))
 	if err != nil {
 		return nil, 0, err
@@ -109,10 +147,17 @@ func (c *Client) doRaw(ctx context.Context, method, rawurl string, params url.Va
 	if c.cookies.update(hostOf(u), resp.Cookies()) {
 		_ = c.cookies.save()
 	}
-	if resp.StatusCode == http.StatusOK && cacheKeyStr != "" && c.cache != nil {
-		c.cache.Set(cacheKeyStr, respBody, ttlFor(u))
-	}
 	return respBody, resp.StatusCode, nil
+}
+
+// warnStale 在 stderr 提示缓存过期（不污染 --json 的 stdout）。每次进程只提醒一次，避免刷屏。
+func (c *Client) warnStale(key string, fetchedAt int64) {
+	if c.warned["_all"] {
+		return
+	}
+	c.warned["_all"] = true
+	age := time.Since(time.Unix(fetchedAt, 0))
+	fmt.Fprintf(os.Stderr, "⚠ 数据已过期（缓存于 %s 前），建议拉新数据：lcsc-cli config set stale_mode revalidate 或 lcsc-cli cache clear\n", humanDur(age))
 }
 
 func (c *Client) get(ctx context.Context, rawurl string, params url.Values) ([]byte, error) {
@@ -208,13 +253,7 @@ func (c *Client) List(ctx context.Context, q ListQuery) ([]Product, *Facets, err
 	if err != nil {
 		return nil, nil, err
 	}
-	f := &Facets{
-		Total:     r.Total,
-		Brands:    r.GroupBrand,
-		Standards: r.GroupStd,
-		Arranges:  r.GroupArr,
-		Params:    r.ParamList,
-	}
+	f := &Facets{Total: r.Total, Brands: r.GroupBrand, Standards: r.GroupStd, Arranges: r.GroupArr, Params: r.ParamList}
 	return r.ProductList, f, nil
 }
 
@@ -292,4 +331,36 @@ func snippet(b []byte) string {
 		return s[:200] + "…"
 	}
 	return s
+}
+
+// cacheKey 由 URL 计算缓存键。
+func cacheKey(u string) string {
+	h := sha256.Sum256([]byte(u))
+	return hex.EncodeToString(h[:16])
+}
+
+// ttlFor 按接口类型决定缓存时长。价格/库存用 priceTTL（默认 24h）。
+func ttlFor(rawurl string, priceTTL time.Duration) time.Duration {
+	switch {
+	case strings.Contains(rawurl, "/catalog/brand/list"):
+		return 7 * 24 * time.Hour
+	case strings.Contains(rawurl, "/product/list"), strings.Contains(rawurl, "/product/search"):
+		return priceTTL // 价格/库存
+	case strings.Contains(rawurl, "item.szlcsc.com/phone/p/"):
+		return 24 * time.Hour // 详情
+	}
+	return priceTTL
+}
+
+func humanDur(d time.Duration) string {
+	if d < time.Minute {
+		return fmt.Sprintf("%d 秒", int(d.Seconds()))
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%d 分钟", int(d.Minutes()))
+	}
+	if d < 24*time.Hour {
+		return fmt.Sprintf("%.1f 小时", d.Hours())
+	}
+	return fmt.Sprintf("%.1f 天", d.Hours()/24)
 }

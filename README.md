@@ -14,7 +14,7 @@
 | `filter` | 按分类 + 条件筛选（品牌/封装/参数/价格/包装），`--facets` 列出可选值 |
 | `catalogs` | 分类树，查 catalog id |
 | `bom` | 批量查 BOM：按数量取阶梯价、算整单金额 |
-| `login`/`logout`/`status`/`cache` | 登录态（导入 Cookie）、缓存管理 |
+| `login`/`logout`/`status`/`config`/`cache` | 登录态（导入 Cookie）、配置、缓存管理 |
 
 ## 构建
 
@@ -36,6 +36,7 @@ lcsc-cli filter --catalog 11329 --brand 74 --package "LQFP-48(7x7)" --limit 5
 lcsc-cli filter --catalog 11329 --param "CPU内核=ARM Cortex-M7" --facets
 printf 'C8734 100\nC25804 5000\n' | lcsc-cli bom
 lcsc-cli filter --catalog 11329 --limit 5 --json
+lcsc-cli config show
 ```
 
 ## 登录（减少风控 / 解锁登录态）
@@ -52,17 +53,28 @@ lcsc-cli status                                                     # 校验
 - Cookie 存 `~/.config/lcsc-cli/cookies.json`（0600）；`logout` 清除。
 - 说明：数据查询接口当前匿名即可用（有 WAF 频控）；登录主要降低风控触发概率，并为将来接入购物车/订单/BOM 管理等登录态能力预留（这些接口匿名返回 403「非法ACL-URL」）。
 
-## 缓存
+## 缓存 / 归档
 
-透明磁盘缓存（`~/.cache/lcsc-cli/cache.json`），按接口类型分级 TTL：
+价格/库存默认缓存 **24h**（`ttl_hours`），详情 24h，分类树 7d。存放于**本地 SQLite** `~/.config/lcsc-cli/cache.db`。
 
-| 数据 | TTL |
+**过期不删，归档保留**（可离线/追溯），按 `stale_mode` 处理：
+
+| stale_mode | 过期后行为 |
 |---|---|
-| 价格/库存（search、list） | 10 分钟（`LCSC_CACHE_TTL=<分钟>` 可调） |
-| 详情（part） | 24 小时 |
-| 分类树（catalogs） | 7 天 |
+| `serve-stale`（默认） | 返回旧数据 + stderr 提示“数据已过期，建议拉新” |
+| `revalidate` | 拉新，成功更新；失败回退旧数据并提示 |
 
-`LCSC_NO_CACHE=1` 禁用；`lcsc-cli cache clear` 清空。实测：filter 冷 398ms → 热 4ms；part 冷 1060ms → 热 4ms。批量查料走缓存，显著降低请求数。
+**首次运行**询问“是否启用本地数据库归档”（非交互环境默认启用并提示）。
+
+```bash
+lcsc-cli config show
+lcsc-cli config set ttl_hours 24
+lcsc-cli config set stale_mode revalidate
+lcsc-cli config set archive_enabled false   # 关闭归档（仅内存缓存）
+lcsc-cli cache clear
+```
+
+实测：新鲜命中 part 冷 1060ms → 热 5ms；过期 serve-stale 直接返回旧数据且 stderr 仅提醒一次；revalidate 过期后 `fetched_at` 更新（确实拉新）。
 
 ## 数据来源与实现要点
 
@@ -87,8 +99,9 @@ lcsc-cli status                                                     # 校验
 
 ```
 main.go      CLI 入口、参数解析、子命令、表格/JSON 输出
-client.go    立创接口封装（HTTP + 缓存 + Cookie + 筛选 + 分类 + 登录校验）
-cache.go     磁盘缓存
+client.go    立创接口封装（HTTP + 缓存三态 + Cookie + 筛选 + 分类 + 登录校验）
+store.go     SQLite 缓存/归档存储
+config.go    配置 + 首次运行归档询问
 cookies.go   Cookie 持久化
 login.go     登录导入 / status / logout
 bom.go       BOM 批量查询
