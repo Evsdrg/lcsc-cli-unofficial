@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,20 +17,27 @@ const (
 	hostItem     = "https://item.szlcsc.com"
 	hostList     = "https://list.szlcsc.com"
 	hostICSearch = "https://icsearch.szlcsc.com"
+	hostPassport = "https://passport.jlc.com"
 
 	mobileUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Html5Plus/1.0 (Immersed/20) uni-app"
 )
 
-// Client 封装立创商城移动端只读接口。
+// Client 封装立创商城移动端只读接口，带磁盘缓存与登录态 Cookie。
 type Client struct {
-	http *http.Client
-	UA   string
+	http    *http.Client
+	UA      string
+	cache   *Cache
+	cookies *CookieStore
+	// loginHeaders 由外部（登录会话）注入，附加到业务请求（如 x-lc-accesstoken）。
+	loginHeaders map[string]string
 }
 
 func NewClient() *Client {
 	return &Client{
-		http: &http.Client{Timeout: 20 * time.Second},
-		UA:   mobileUA,
+		http:    &http.Client{Timeout: 20 * time.Second},
+		UA:      mobileUA,
+		cache:   NewCache(),
+		cookies: NewCookieStore(),
 	}
 }
 
@@ -40,14 +48,35 @@ type apiResponse[T any] struct {
 	Result T      `json:"result"`
 }
 
-func (c *Client) get(ctx context.Context, rawurl string, params url.Values) ([]byte, error) {
+func (c *Client) do(ctx context.Context, method, rawurl string, params url.Values, body []byte, extraHeaders map[string]string) ([]byte, error) {
+	respBody, status, err := c.doRaw(ctx, method, rawurl, params, body, extraHeaders)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d: %s", status, snippet(respBody))
+	}
+	return respBody, nil
+}
+
+// doRaw 执行请求并返回 body+状态码（不把非 200 当错误，供需要读 401 等状态的调用方使用）。
+func (c *Client) doRaw(ctx context.Context, method, rawurl string, params url.Values, body []byte, extraHeaders map[string]string) ([]byte, int, error) {
 	u := rawurl
 	if len(params) > 0 {
 		u = rawurl + "?" + params.Encode()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	// 缓存命中（仅 GET）
+	cacheKeyStr := ""
+	if method == http.MethodGet && c.cache != nil {
+		cacheKeyStr = cacheKey(u, nil)
+		if b, ok := c.cache.Get(cacheKeyStr); ok {
+			return b, http.StatusOK, nil
+		}
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, u, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	req.Header.Set("User-Agent", c.UA)
 	req.Header.Set("X-Lc-Source", "Ios")
@@ -55,20 +84,39 @@ func (c *Client) get(ctx context.Context, rawurl string, params url.Values) ([]b
 	req.Header.Set("Accept-Language", "zh-CN,zh-Hans;q=0.9")
 	req.Header.Set("Origin", "https://m.szlcsc.com")
 	req.Header.Set("Referer", "https://m.szlcsc.com/")
+	if len(body) > 0 {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range extraHeaders {
+		req.Header.Set(k, v)
+	}
+	for k, v := range c.loginHeaders {
+		req.Header.Set(k, v)
+	}
+	if ck := c.cookies.header(hostOf(u)); ck != "" {
+		req.Header.Set("Cookie", ck)
+	}
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("请求失败: %w", err)
+		return nil, 0, fmt.Errorf("请求失败: %w", err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return nil, err
+		return nil, resp.StatusCode, err
 	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, snippet(body))
+	if c.cookies.update(hostOf(u), resp.Cookies()) {
+		_ = c.cookies.save()
 	}
-	return body, nil
+	if resp.StatusCode == http.StatusOK && cacheKeyStr != "" && c.cache != nil {
+		c.cache.Set(cacheKeyStr, respBody, ttlFor(u))
+	}
+	return respBody, resp.StatusCode, nil
+}
+
+func (c *Client) get(ctx context.Context, rawurl string, params url.Values) ([]byte, error) {
+	return c.do(ctx, http.MethodGet, rawurl, params, nil, nil)
 }
 
 // getJSON 解码到 apiResponse[T] 并校验 code==200。
@@ -103,21 +151,77 @@ func (c *Client) Search(ctx context.Context, keyword string, page, pageSize, sor
 	return r.ProductList, nil
 }
 
-// ListByCatalog 按分类 + 关键词查（含阶梯价与库存）。catalog 未知时传 0 会失败，
-// 故调用方通常先 Search 拿到 CatalogID 再调此接口。
-func (c *Client) ListByCatalog(ctx context.Context, catalog int64, keyword string, page, pageSize, sort int, inStock bool) ([]Product, error) {
+// ListQuery 是列表/筛选查询的全部条件。
+type ListQuery struct {
+	Catalog   int64
+	Keyword   string
+	Page      int
+	PageSize  int
+	Sort      int
+	InStock   bool
+	Brands    []string // 品牌ID
+	Standards []string // 封装
+	Arranges  []string // 包装
+	Params    []string // 形如 "ARM Cortex-M3@param_13056"，多个用 $ 连接
+	PriceMin  float64
+	PriceMax  float64
+}
+
+func (q ListQuery) values() url.Values {
 	p := url.Values{}
-	p.Set("catalog", itoa64(catalog))
-	p.Set("keyword", keyword)
-	p.Set("currPage", itoa(page))
-	p.Set("pageSize", itoa(pageSize))
-	p.Set("sort", itoa(sort))
-	p.Set("stock", boolStr(inStock))
-	r, err := getJSON[listResult](ctx, c, hostList+"/phone/p/product/list", p)
-	if err != nil {
-		return nil, err
+	p.Set("catalog", itoa64(q.Catalog))
+	p.Set("keyword", q.Keyword)
+	p.Set("currPage", itoa(q.Page))
+	p.Set("pageSize", itoa(q.PageSize))
+	p.Set("sort", itoa(q.Sort))
+	p.Set("stock", boolStr(q.InStock))
+	if len(q.Brands) > 0 {
+		p.Set("brand", strings.Join(q.Brands, "$"))
 	}
-	return r.ProductList, nil
+	if len(q.Standards) > 0 {
+		p.Set("standard", strings.Join(q.Standards, "$"))
+	}
+	if len(q.Arranges) > 0 {
+		p.Set("arrange", strings.Join(q.Arranges, "$"))
+	}
+	if len(q.Params) > 0 {
+		p.Set("param", strings.Join(q.Params, "$"))
+	}
+	if q.PriceMin > 0 {
+		p.Set("queryBeginPrice", ftoa(q.PriceMin))
+	}
+	if q.PriceMax > 0 {
+		p.Set("queryEndPrice", ftoa(q.PriceMax))
+	}
+	return p
+}
+
+// List 执行列表/筛选查询，返回产品与聚合筛选面。
+func (c *Client) List(ctx context.Context, q ListQuery) ([]Product, *Facets, error) {
+	if q.Page == 0 {
+		q.Page = 1
+	}
+	if q.PageSize == 0 {
+		q.PageSize = 30
+	}
+	r, err := getJSON[listResult](ctx, c, hostList+"/phone/p/product/list", q.values())
+	if err != nil {
+		return nil, nil, err
+	}
+	f := &Facets{
+		Total:     r.Total,
+		Brands:    r.GroupBrand,
+		Standards: r.GroupStd,
+		Arranges:  r.GroupArr,
+		Params:    r.ParamList,
+	}
+	return r.ProductList, f, nil
+}
+
+// ListByCatalog 兼容旧调用（无筛选）。
+func (c *Client) ListByCatalog(ctx context.Context, catalog int64, keyword string, page, pageSize, sort int, inStock bool) ([]Product, error) {
+	prods, _, err := c.List(ctx, ListQuery{Catalog: catalog, Keyword: keyword, Page: page, PageSize: pageSize, Sort: sort, InStock: inStock})
+	return prods, err
 }
 
 // Detail 按 productSignId 取详情。
@@ -140,6 +244,46 @@ func (c *Client) Substitute(ctx context.Context, mainCode string) ([]Substitute,
 	out := append([]Substitute{}, r.SubList.Domestic...)
 	out = append(out, r.SubList.Overseas...)
 	return out, nil
+}
+
+// Catalogs 返回完整分类树。
+func (c *Client) Catalogs(ctx context.Context) ([]CatalogNode, error) {
+	r, err := getJSON[catalogBrandResult](ctx, c, hostSearch+"/phone/p/catalog/brand/list", nil)
+	if err != nil {
+		return nil, err
+	}
+	return r.CatalogList, nil
+}
+
+// LoginStatus 通过 passport 校验登录态；返回是否已登录及用户信息。
+func (c *Client) LoginStatus(ctx context.Context) (bool, map[string]interface{}, error) {
+	body := []byte(`{"appId":"LC_PUB"}`)
+	respBody, status, err := c.doRaw(ctx, http.MethodPost, hostPassport+"/api/cas/sso/get-user-info", nil, body,
+		map[string]string{"Origin": "https://passport.jlc.com", "Referer": "https://passport.jlc.com/"})
+	if err != nil {
+		return false, nil, err
+	}
+	var wrap struct {
+		Success bool                   `json:"success"`
+		Code    int                    `json:"code"`
+		Data    map[string]interface{} `json:"data"`
+		Message string                 `json:"message"`
+	}
+	if err := json.Unmarshal(respBody, &wrap); err != nil {
+		return false, nil, err
+	}
+	if status == http.StatusOK && wrap.Success && wrap.Code == 200 {
+		return true, wrap.Data, nil
+	}
+	return false, nil, nil
+}
+
+func hostOf(rawurl string) string {
+	u, err := url.Parse(rawurl)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
 }
 
 func snippet(b []byte) string {
