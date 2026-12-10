@@ -193,7 +193,7 @@ func cmdStatus(ctx context.Context, cfg Config) int {
 	}
 	fmt.Printf("登录态: %s\n", loginStr)
 
-	if c.store.Enabled() {
+	if c.store.Archive() {
 		total, fresh := c.store.Stats()
 		fmt.Printf("缓存: 开启（SQLite 归档），%d 条（其中 %d 条在有效期内），%s\n", total, fresh, dbPath())
 		fmt.Printf("策略: TTL %gh，过期后 %s\n", cfg.TTLHours, staleModeDesc(cfg.StaleMode))

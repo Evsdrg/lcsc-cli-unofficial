@@ -107,10 +107,14 @@ func TestDoRawNon200NotCached(t *testing.T) {
 	if _, err := c.do(context.Background(), http.MethodGet, ts.URL+"/x", nil, nil, nil); err == nil {
 		t.Fatal("500 应返回错误")
 	}
+	first := atomic.LoadInt32(&n)
+	if first != 3 {
+		t.Fatalf("500 应重试共 3 次, got %d", first)
+	}
 	// 再请求一次仍打 server（未被缓存）
 	_, _ = c.do(context.Background(), http.MethodGet, ts.URL+"/x", nil, nil, nil)
-	if got := atomic.LoadInt32(&n); got != 2 {
-		t.Fatalf("非 200 不应缓存, server 应被请求 2 次, got %d", got)
+	if got := atomic.LoadInt32(&n); got != first+3 {
+		t.Fatalf("非 200 不应缓存，应再重试 3 次，got %d", got)
 	}
 }
 

@@ -13,6 +13,9 @@ const (
 	listTotalCap = 500
 	// listFetchLimit 是分页大约能取到的条数上限（page50≈1500），再往后返回空。
 	listFetchLimit = 1500
+	// maxRangeExpand 是单个范围表达式最多展开的取值数，防止 query string 过长导致 HTTP 414。
+	// 实测：136 个档位（如 主频>=72MHz）可用，238 个档位（如 RAM>=1KB，约 4.7KB）会 414。
+	maxRangeExpand = 150
 )
 
 // paramResolver 汇总一个分类的筛选面，用于把人类可读的 --param 表达式
@@ -21,11 +24,10 @@ type paramResolver struct {
 	params    []ParamFacet
 	brands    []FacetItem
 	standards []FacetItem
-	total     int
 }
 
 func newParamResolver(f *Facets) *paramResolver {
-	return &paramResolver{params: f.Params, brands: f.Brands, standards: f.Standards, total: f.Total}
+	return &paramResolver{params: f.Params, brands: f.Brands, standards: f.Standards}
 }
 
 func (r *paramResolver) findParam(name string) *ParamFacet {
@@ -83,6 +85,9 @@ func (r *paramResolver) resolveParamExprs(raw []string) (params, brands, standar
 			}
 			if len(vals) == 0 {
 				return nil, nil, nil, fmt.Errorf("参数 %q 没有满足 %s%s 的取值", name, re.op, re.val)
+			}
+			if len(vals) > maxRangeExpand {
+				return nil, nil, nil, fmt.Errorf("参数 %q 满足 %s%s 的取值过多（%d 个），无法一次筛选；请缩小范围或改用其他参数收窄", name, re.op, re.val, len(vals))
 			}
 			codes := make([]string, len(vals))
 			for i, v := range vals {

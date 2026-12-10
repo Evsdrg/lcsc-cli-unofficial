@@ -37,8 +37,23 @@ func resolveRef(ctx context.Context, c *Client, query string) (code, signID stri
 	if len(list) == 0 {
 		return "", "", 0, fmt.Errorf("未找到 %q", query)
 	}
-	h := list[0]
-	return h.Code, h.ProductSignID, h.ID, nil
+	// 优先取型号名与查询完全一致的（忽略大小写）；否则提示歧义但仍取首个。
+	pick := list[0]
+	for _, it := range list {
+		if strings.EqualFold(strings.TrimSpace(it.Model), strings.TrimSpace(query)) {
+			pick = it
+			break
+		}
+	}
+	if len(list) > 1 && !strings.EqualFold(strings.TrimSpace(pick.Model), strings.TrimSpace(query)) {
+		var codes []string
+		for _, it := range list {
+			codes = append(codes, fmt.Sprintf("%s(%s)", it.Code, it.Model))
+		}
+		fmt.Fprintf(os.Stderr, "⚠ %q 命中多个型号，已取首个 %s；如需指定请直接用 C 编号。候选: %s\n",
+			query, pick.Code, strings.Join(codes, " / "))
+	}
+	return pick.Code, pick.ProductSignID, pick.ID, nil
 }
 
 // PDFFiles 取某料的全部附件（规格书 + 认证/材料声明），带完整下载地址。

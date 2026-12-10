@@ -27,8 +27,8 @@ var catalogAliases = map[string]string{
 	// 存储（修正目标名）
 	"flash": "NOR FLASH", "nor": "NOR FLASH", "nor flash": "NOR FLASH", "eeprom": "EEPROM",
 	// 传感器
-	"空气质量": "气体传感器",
-	"颗粒物":  "PM2.5传感器", "pm2.5": "PM2.5传感器", "粉尘": "PM2.5传感器",
+	"空气质量": "气体传感器", "空气": "气体传感器", "气体": "气体传感器",
+	"颗粒物": "PM2.5传感器", "pm2.5": "PM2.5传感器", "粉尘": "PM2.5传感器",
 	"光强": "环境光传感器", "照度": "环境光传感器", "光照": "环境光传感器", "光线": "环境光传感器",
 	// 电源
 	"充电芯片": "电池管理", "充电管理": "电池管理", "mppt": "电池管理", "太阳能充电": "电池管理",
@@ -85,16 +85,22 @@ func cmdCatalogs(ctx context.Context, c *Client, f flags) int {
 		if f.leaf {
 			out = leafOnlyTree(out)
 		}
+		if len(out) == 0 {
+			fmt.Fprintf(os.Stderr, "未找到匹配 %q 的分类（试试其他关键词或 catalogs --match 子串）\n", f.match)
+			return 2
+		}
 		emitJSON(out)
 		return 0
 	}
 
 	var print func(nodes []CatalogNode, path []string, depth int)
+	matchedAny := false
 	print = func(nodes []CatalogNode, path []string, depth int) {
 		for _, n := range nodes {
 			isLeaf := len(n.SonList) == 0
 			matched := word == "" || strings.Contains(n.CatalogName, word)
 			if matched && (!f.leaf || (isLeaf && n.Count > 0)) {
+				matchedAny = true
 				pad := strings.Repeat("  ", depth)
 				tag := ""
 				if isLeaf {
@@ -106,6 +112,10 @@ func cmdCatalogs(ctx context.Context, c *Client, f flags) int {
 		}
 	}
 	print(tree, nil, 0)
+	if word != "" && !matchedAny {
+		fmt.Fprintf(os.Stderr, "未找到匹配 %q 的分类\n", f.match)
+		return 2
+	}
 	return 0
 }
 
@@ -144,7 +154,11 @@ func cmdResolve(ctx context.Context, c *Client, query string, f flags) int {
 		if pickExact(items, code) == nil {
 			return failEmpty()
 		}
-		return outputResolve(code, enrichSearch(ctx, c, code, items, f), f)
+		rows, err := enrichSearch(ctx, c, code, items, f)
+		if err != nil {
+			return failErr(err)
+		}
+		return outputResolve(code, rows, f)
 	}
 
 	items, err := c.Search(ctx, query, 1, f.limit, f.sort, f.stock)
@@ -154,7 +168,10 @@ func cmdResolve(ctx context.Context, c *Client, query string, f flags) int {
 	if len(items) == 0 {
 		return failEmpty()
 	}
-	rows := enrichSearch(ctx, c, query, items, f)
+	rows, err := enrichSearch(ctx, c, query, items, f)
+	if err != nil {
+		return failErr(err)
+	}
 
 	// 默认只保留与查询型号完全一致的（消歧）；--all 保留全部模糊匹配
 	var matched []searchRow

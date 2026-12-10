@@ -66,3 +66,11 @@ lcsc-cli bom [文件|-] [--qty N] [--json]     # 每行 "C编号 [数量]"，省
 lcsc-cli catalogs [--match 名称] [--leaf] [--json]
 ```
 查 `filter --catalog` 需要的分类 id。`--match` 支持口语别名（TFT→LCD显示屏、GPS/北斗→卫星定位模块、功放→音频功率放大器、麦克风→咪头/麦克风、WiFi、蓝牙、mcu；空气质量→气体传感器、颗粒物/PM2.5/粉尘→PM2.5传感器、光强/照度→环境光传感器、充电芯片/太阳能充电→电池管理、降压/升压/DC-DC→DC-DC电源芯片、Cat.1/LTE→2G/3G/4G/5G模块、RTC/时间戳→实时时钟、adc/dac/flash/eeprom 等），也支持内部名。`--leaf` 只列 `count>0` 的叶子（可作 `--catalog`）。`--json` 同样按 `--match` 过滤。
+
+## 通用行为约定
+
+- **参数作用域**：每个子命令只接受自己的参数，用错（如 `part --catalog`）会明确报错，不再静默忽略。
+- **数值校验**：`--limit/--page/--qty/--catalog/--minprice/--maxprice` 非法值报错退出码 1，不会静默变 0。
+- **退出码**：成功 0；参数/用法错误 1；未查到 2；接口/网络错误 3。`catalogs` 无匹配也返回 2。
+- **search 的过滤**：`--brand/--package/--param/--minprice/--maxprice` 在搜索结果页内生效（结果集为过滤后），空则退出 2。
+- **--limit**：上限 30（search/filter 均生效并提示）；BOM 为并发查询，库存不足的行会标注。

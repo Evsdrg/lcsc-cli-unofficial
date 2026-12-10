@@ -12,12 +12,14 @@ import (
 
 // Store 是基于 SQLite 的缓存/归档存储。缓存过期后不删除（归档），
 // 由上层根据 stale_mode 决定「返回旧数据+提醒」还是「拉新」。
+// archive_enabled=false 时退化为进程内内存缓存（仅本次运行有效）。
 type Store struct {
 	mu        sync.Mutex
 	db        *sql.DB
 	enabled   bool
 	ttl       time.Duration
 	staleMode string
+	mem       map[string]CacheEntry // archive 关闭时的进程内缓存
 }
 
 // CacheEntry 是缓存项；ExpiresAt 过后即视为过期但数据仍保留。
@@ -29,9 +31,9 @@ type CacheEntry struct {
 
 func dbPath() string { return filepath.Join(configDir(), "cache.db") }
 
-// OpenStore 打开数据库。archive_enabled=false 时不落盘（enabled=false，get 恒 miss）。
+// OpenStore 打开数据库。archive_enabled=false 时退化为内存缓存（不落盘）。
 func OpenStore(cfg Config) *Store {
-	s := &Store{enabled: cfg.ArchiveEnabled, ttl: time.Duration(cfg.TTLHours * float64(time.Hour)), staleMode: cfg.StaleMode}
+	s := &Store{enabled: cfg.ArchiveEnabled, ttl: time.Duration(cfg.TTLHours * float64(time.Hour)), staleMode: cfg.StaleMode, mem: map[string]CacheEntry{}}
 	if !s.enabled {
 		return s
 	}
@@ -64,12 +66,22 @@ func OpenStore(cfg Config) *Store {
 	return s
 }
 
-func (s *Store) Enabled() bool { return s != nil && s.enabled }
+// Enabled 表示是否有缓存能力（SQLite 或内存）。
+func (s *Store) Enabled() bool { return s != nil && (s.enabled || s.mem != nil) }
+
+// Archive 表示是否使用 SQLite 落盘归档（archive_enabled）。
+func (s *Store) Archive() bool { return s != nil && s.enabled }
 
 // Get 返回缓存项（无论是否过期），found 表示是否存在。
 func (s *Store) Get(key string) (CacheEntry, bool) {
-	if !s.Enabled() {
+	if s == nil {
 		return CacheEntry{}, false
+	}
+	if !s.enabled {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		e, ok := s.mem[key]
+		return e, ok
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -83,10 +95,19 @@ func (s *Store) Get(key string) (CacheEntry, bool) {
 }
 
 func (s *Store) Put(key string, body []byte, ttl time.Duration) {
-	if !s.Enabled() {
+	if s == nil {
 		return
 	}
 	now := time.Now()
+	if !s.enabled {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.mem == nil {
+			s.mem = map[string]CacheEntry{}
+		}
+		s.mem[key] = CacheEntry{Body: body, FetchedAt: now.Unix(), ExpiresAt: now.Add(ttl).Unix()}
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, _ = s.db.Exec(`INSERT INTO cache(k, body, fetched_at, expires_at) VALUES(?,?,?,?)
@@ -94,9 +115,9 @@ func (s *Store) Put(key string, body []byte, ttl time.Duration) {
 		key, body, now.Unix(), now.Add(ttl).Unix())
 }
 
-// Stats 返回总条数与其中仍在有效期内的条数。
+// Stats 返回总条数与其中仍在有效期内的条数（仅 SQLite 归档模式）。
 func (s *Store) Stats() (total, fresh int) {
-	if !s.Enabled() {
+	if s == nil || !s.enabled || s.db == nil {
 		return 0, 0
 	}
 	s.mu.Lock()
@@ -107,12 +128,22 @@ func (s *Store) Stats() (total, fresh int) {
 }
 
 func (s *Store) Clear() error {
-	if !s.Enabled() {
+	if s == nil {
+		return nil
+	}
+	if !s.enabled {
+		s.mu.Lock()
+		s.mem = map[string]CacheEntry{}
+		s.mu.Unlock()
 		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.Exec(`DELETE FROM cache`)
+	if _, err := s.db.Exec(`DELETE FROM cache`); err != nil {
+		return err
+	}
+	// 回收磁盘空间（DELETE 不会自动缩小文件）。
+	_, err := s.db.Exec(`VACUUM`)
 	return err
 }
 

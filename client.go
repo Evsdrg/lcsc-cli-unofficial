@@ -88,7 +88,7 @@ func (c *Client) doRaw(ctx context.Context, method, rawurl string, params url.Va
 			}
 			// 已过期
 			if c.store.staleMode == "revalidate" {
-				nb, status, err := c.fetch(ctx, method, u, body, extraHeaders)
+				nb, status, err := c.fetchWithRetry(ctx, method, u, body, extraHeaders)
 				if err == nil && status == http.StatusOK {
 					c.store.Put(key, nb, ttlFor(u, c.store.ttl))
 					return nb, status, nil
@@ -101,7 +101,7 @@ func (c *Client) doRaw(ctx context.Context, method, rawurl string, params url.Va
 		}
 	}
 
-	respBody, status, err := c.fetch(ctx, method, u, body, extraHeaders)
+	respBody, status, err := c.fetchWithRetry(ctx, method, u, body, extraHeaders)
 	if err != nil {
 		return nil, status, err
 	}
@@ -149,6 +149,35 @@ func (c *Client) fetch(ctx context.Context, method, u string, body []byte, extra
 		_ = c.cookies.save()
 	}
 	return respBody, resp.StatusCode, nil
+}
+
+// fetchWithRetry 对 GET 请求做有限重试（网络错误或 5xx，指数退避）。
+func (c *Client) fetchWithRetry(ctx context.Context, method, u string, body []byte, extraHeaders map[string]string) ([]byte, int, error) {
+	if method != http.MethodGet {
+		return c.fetch(ctx, method, u, body, extraHeaders)
+	}
+	var lastBody []byte
+	var lastStatus int
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			d := time.Duration(attempt) * 300 * time.Millisecond
+			select {
+			case <-ctx.Done():
+				return nil, 0, ctx.Err()
+			case <-time.After(d):
+			}
+		}
+		b, status, err := c.fetch(ctx, method, u, body, extraHeaders)
+		if err == nil && status < 500 {
+			return b, status, nil
+		}
+		lastBody, lastStatus, lastErr = b, status, err
+	}
+	if lastErr != nil {
+		return nil, lastStatus, lastErr
+	}
+	return lastBody, lastStatus, nil
 }
 
 // warnStale 在 stderr 提示缓存过期（不污染 --json 的 stdout）。每次进程只提醒一次，避免刷屏。
@@ -338,6 +367,7 @@ func snippet(b []byte) string {
 }
 
 // cacheKey 由 URL 计算缓存键。
+// 注意：不能剔除 pageSize——否则 limit=10 的缓存会被 limit=30 的请求命中，返回不足的数据。
 func cacheKey(u string) string {
 	h := sha256.Sum256([]byte(u))
 	return hex.EncodeToString(h[:16])

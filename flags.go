@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -51,6 +52,45 @@ const (
 type flagSpec struct {
 	kind flagKind
 	set  func(f *flags, v string)
+}
+
+// flagUsage 声明每个子命令允许的 flag；不在表里的 flag 视为误用并报错（避免静默忽略）。
+var flagUsage = map[string]map[string]bool{
+	"search":     {"json": true, "limit": true, "page": true, "sort": true, "stock": true, "brand": true, "package": true, "arrange": true, "param": true, "minprice": true, "maxprice": true, "keyword": true},
+	"filter":     {"json": true, "limit": true, "page": true, "sort": true, "stock": true, "catalog": true, "keyword": true, "brand": true, "package": true, "arrange": true, "param": true, "minprice": true, "maxprice": true, "facets": true, "raw": true},
+	"part":       {"json": true},
+	"substitute": {"json": true, "price": true},
+	"resolve":    {"json": true, "limit": true, "sort": true, "stock": true, "all": true},
+	"catalogs":   {"json": true, "match": true, "leaf": true},
+	"bom":        {"json": true, "qty": true},
+	"pdf":        {"json": true, "out": true, "list": true, "type": true},
+	"eda":        {"json": true, "out": true, "what": true},
+}
+
+// checkFlagScope 校验 flag 是否属于该子命令；返回错误文本（空串表示通过）。
+func checkFlagScope(cmd string, args []string) string {
+	allowed, ok := flagUsage[cmd]
+	if !ok {
+		return ""
+	}
+	for _, a := range args {
+		if !strings.HasPrefix(a, "--") {
+			continue
+		}
+		name := strings.TrimPrefix(a, "--")
+		if eq := strings.IndexByte(name, '='); eq >= 0 {
+			name = name[:eq]
+		}
+		if !allowed[name] {
+			var list []string
+			for k := range allowed {
+				list = append(list, "--"+k)
+			}
+			sort.Strings(list)
+			return fmt.Sprintf("%s 不支持参数 --%s（可用: %s）", cmd, name, strings.Join(list, " "))
+		}
+	}
+	return ""
 }
 
 // flagSpecs 是参数表：name(不含 --) -> 规格。同时支持 --k v 与 --k=v 两种写法。
@@ -108,14 +148,56 @@ func parseFlags(args []string) (flags, []string, int) {
 			continue
 		}
 		if !hasVal {
-			if i+1 >= len(args) {
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "--") {
 				fmt.Fprintf(os.Stderr, "参数 --%s 缺少取值\n", name)
 				return f, pos, 1
 			}
 			i++
 			val = args[i]
 		}
+		if msg := validateFlagValue(spec.kind, name, val); msg != "" {
+			fmt.Fprintln(os.Stderr, msg)
+			return f, pos, 1
+		}
 		spec.set(&f, val)
 	}
 	return f, pos, 0
+}
+
+// validateFlagValue 按类型校验取值，返回错误信息（空串表示通过）。
+func validateFlagValue(kind flagKind, name, val string) string {
+	switch kind {
+	case kindInt:
+		n, err := strconv.Atoi(val)
+		if err != nil {
+			return fmt.Sprintf("参数 --%s 需要整数，收到 %q", name, val)
+		}
+		switch name {
+		case "limit":
+			if n < 1 {
+				return "--limit 需 >= 1"
+			}
+		case "page":
+			if n < 1 {
+				return "--page 需 >= 1"
+			}
+		case "qty":
+			if n < 1 {
+				return "--qty 需 >= 1"
+			}
+		}
+	case kindInt64:
+		if _, err := strconv.ParseInt(val, 10, 64); err != nil {
+			return fmt.Sprintf("参数 --%s 需要整数，收到 %q", name, val)
+		}
+	case kindFloat:
+		f, err := strconv.ParseFloat(val, 64)
+		if err != nil {
+			return fmt.Sprintf("参数 --%s 需要数字，收到 %q", name, val)
+		}
+		if (name == "minprice" || name == "maxprice") && f < 0 {
+			return fmt.Sprintf("参数 --%s 不能为负", name)
+		}
+	}
+	return ""
 }

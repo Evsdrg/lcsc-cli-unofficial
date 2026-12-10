@@ -69,11 +69,14 @@ func cmdBom(ctx context.Context, c *Client, file string, qtyDefault int, jsonOut
 		UnitPrice float64      `json:"unitPrice"`
 		LineTotal float64      `json:"lineTotal"`
 		OK        bool         `json:"ok"`
+		Shortage  bool         `json:"shortage,omitempty"`
 		Breaks    []PriceBreak `json:"priceBreaks,omitempty"`
 	}
-	var rows []row
+	rows := make([]row, len(lines))
 	var total float64
-	for _, ln := range lines {
+	// 并发查询（最多 5 路），避免逐行串行耗时。
+	parallelFor(len(lines), 5, func(i int) {
+		ln := lines[i]
 		r := row{Code: ln.Code, Qty: ln.Qty}
 		if p, err := resolveProduct(ctx, c, ln.Code); err == nil && p != nil {
 			r.Model, r.Brand, r.Package = p.Model, p.BrandName, p.Standard
@@ -81,13 +84,26 @@ func cmdBom(ctx context.Context, c *Client, file string, qtyDefault int, jsonOut
 			r.UnitPrice = priceAtQty(p.PriceList, ln.Qty)
 			r.LineTotal = r.UnitPrice * float64(ln.Qty)
 			r.OK = r.UnitPrice > 0
-			total += r.LineTotal
+			r.Shortage = r.OK && r.Stock < int64(ln.Qty)
 		}
-		rows = append(rows, r)
+		rows[i] = r
+	})
+	for _, r := range rows {
+		total += r.LineTotal
 	}
 
+	var shortage int
+	for _, r := range rows {
+		if r.Shortage {
+			shortage++
+		}
+	}
 	if jsonOut {
-		emitJSON(map[string]interface{}{"items": rows, "total": total})
+		out := map[string]interface{}{"items": rows, "total": total}
+		if shortage > 0 {
+			out["shortageCount"] = shortage
+		}
+		emitJSON(out)
 		return 0
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
@@ -97,11 +113,18 @@ func cmdBom(ctx context.Context, c *Client, file string, qtyDefault int, jsonOut
 			fmt.Fprintf(tw, "%s\t-\t-\t-\t%d\t-\t缺货/未找到\t-\n", r.Code, r.Qty)
 			continue
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%d\t¥%.4f\t¥%.2f\n",
-			r.Code, r.Model, r.Brand, r.Package, r.Qty, r.Stock, r.UnitPrice, r.LineTotal)
+		mark := ""
+		if r.Shortage {
+			mark = "  ⚠库存不足"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%d\t¥%.4f\t¥%.2f%s\n",
+			r.Code, r.Model, r.Brand, r.Package, r.Qty, r.Stock, r.UnitPrice, r.LineTotal, mark)
 	}
 	tw.Flush()
 	fmt.Printf("\n整单合计: ¥%.2f\n", total)
+	if shortage > 0 {
+		fmt.Printf("⚠ %d 行库存不足（已按标价计算，实际可能无法全部采购）\n", shortage)
+	}
 	return 0
 }
 

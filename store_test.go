@@ -82,14 +82,15 @@ func TestStoreDisabled(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	s := OpenStore(Config{ArchiveEnabled: false})
 	defer s.Close()
-	if s.Enabled() {
-		t.Fatal("archive=false 时应禁用")
+	if s.Archive() {
+		t.Fatal("archive=false 时不应使用 SQLite 归档")
 	}
+	// 内存缓存应生效（同进程内）
 	s.Put("k", []byte("v"), time.Hour)
-	if _, ok := s.Get("k"); ok {
-		t.Fatal("禁用时不应命中")
+	if e, ok := s.Get("k"); !ok || string(e.Body) != "v" {
+		t.Fatal("archive=false 时应命中内存缓存")
 	}
 	if total, _ := s.Stats(); total != 0 {
-		t.Fatal("禁用时 Stats 应为 0")
+		t.Fatal("内存模式 Stats（SQLite 统计）应为 0")
 	}
 }

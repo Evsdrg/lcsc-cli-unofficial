@@ -69,14 +69,27 @@ func TestParseFlagsMissingValue(t *testing.T) {
 }
 
 func TestParseFlagsValueLooksLikeFlag(t *testing.T) {
-	// --limit 后跟一个以 -- 开头的值：当前实现会把它当值消费（Atoi 失败=0），
-	// 这是可接受的；只验证不 panic 且不吞掉后续位置参数以外的东西。
-	f, _, code := parseFlags([]string{"--limit", "--json"})
-	if code != 0 {
-		t.Fatalf("code=%d", code)
+	// --limit 后跟一个以 -- 开头的 token：应视为缺值报错（不能静默变成 0）。
+	_, _, code := parseFlags([]string{"--limit", "--json"})
+	if code != 1 {
+		t.Fatalf("--limit --json 应为缺值错误 code=1, got %d", code)
 	}
-	if f.limit != 0 {
-		t.Fatalf("limit 应为 0（--json 无法转 int）, got %d", f.limit)
+}
+
+func TestParseFlagsInvalidNumbers(t *testing.T) {
+	cases := [][]string{
+		{"--limit", "abc"},
+		{"--limit", "0"},
+		{"--page", "-1"},
+		{"--qty", "x"},
+		{"--catalog", "abc"},
+		{"--minprice", "abc"},
+		{"--maxprice", "-1"},
+	}
+	for _, c := range cases {
+		if _, _, code := parseFlags(c); code != 1 {
+			t.Errorf("parseFlags(%v) 应返回 1, got %d", c, code)
+		}
 	}
 }
 

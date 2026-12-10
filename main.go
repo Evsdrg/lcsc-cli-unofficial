@@ -29,8 +29,8 @@ const usage = `lcsc-cli — 立创商城元器件查询（非官方第三方工�
 
 通用参数:
   --json                 输出 JSON（供程序消费）
-  --limit N              条数（默认 10，列表接口上限 30）
-  --page N               页码（默认 1）
+  --limit N              条数（默认 10，上限 30）
+  --page N               页码（默认 1；search/filter 均支持）
   --sort N               0综合 1价格升 2价格降 6销量 8库存降 9库存升
   --stock                仅显示有库存
 
@@ -41,6 +41,7 @@ const usage = `lcsc-cli — 立创商城元器件查询（非官方第三方工�
   --package <封装>       封装，如 LQFP-48(7x7)，逗号分隔多个
   --param "名=值"        按参数名筛选；多值用逗号 OR，如 "CPU内核=RISC-V4C,STM8"
   --param "名>=值"       数值范围（主频/尺寸/RAM 等），用 >= <= > <，如 "CPU最大主频>=72MHz"
+                         （单个范围最多展开 150 个档位，过多会提示缩小范围）
   --param "值@编码"      直接给参数编码，如 "ARM Cortex-M3@param_13056"
   --param "品牌=名称"    按品牌名筛选，如 "品牌=WCH(沁恒)"
   --param "封装=规格"    按封装名筛选，如 "封装=QFN-32(4x4)"
@@ -65,9 +66,9 @@ func run(args []string) int {
 
 	cfg, cfgExists := LoadConfig()
 
-	// meta 命令（config/login/logout/cache）不需要首运行询问；其余命令首次运行时询问。
+	// meta 命令（config/login/logout/cache/status）不需要首运行询问；其余命令首次运行时询问。
 	switch cmd {
-	case "config", "login", "logout", "cache":
+	case "config", "login", "logout", "cache", "status":
 	default:
 		cfg = InitIfNeeded(cfg, cfgExists)
 	}
@@ -89,6 +90,10 @@ func run(args []string) int {
 	f, pos, code := parseFlags(args[1:])
 	if code != 0 {
 		return code
+	}
+	if msg := checkFlagScope(cmd, args[1:]); msg != "" {
+		fmt.Fprintln(os.Stderr, msg)
+		return 1
 	}
 
 	ctx := context.Background()
