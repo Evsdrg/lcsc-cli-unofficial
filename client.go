@@ -282,7 +282,7 @@ func (c *Client) List(ctx context.Context, q ListQuery) ([]Product, *Facets, err
 	if q.PageSize == 0 {
 		q.PageSize = 30
 	}
-	r, err := getJSON[listResult](ctx, c, hostList+"/phone/p/product/list", q.values())
+	r, err := getJSON[listResult](ctx, c, hostList+listPath, q.values())
 	if err != nil {
 		return nil, nil, err
 	}

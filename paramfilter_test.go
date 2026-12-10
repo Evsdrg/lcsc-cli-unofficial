@@ -1,10 +1,6 @@
 package main
 
-import (
-	"fmt"
-	"strings"
-	"testing"
-)
+import "testing"
 
 func TestParseNumber(t *testing.T) {
 	cases := []struct {
@@ -91,7 +87,7 @@ func TestResolveParamExprs(t *testing.T) {
 
 	// 范围 >=
 	p, _, _, err = r.resolveParamExprs([]string{"CPU最大主频>=72MHz"})
-	if err != nil || p[0].String() != "72MHz@param_31011_n$100MHz@param_31011_n" || !p[0].Range {
+	if err != nil || len(p) != 1 || p[0].String() != "72MHz@param_31011_n$100MHz@param_31011_n" {
 		t.Fatalf("范围: %v %v", p, err)
 	}
 
@@ -171,41 +167,6 @@ func TestExpandRangeTolerance(t *testing.T) {
 	}
 }
 
-func TestChunkParams(t *testing.T) {
-	// 小范围不分片
-	small := []ParamGroup{{Code: "param_a", Values: []string{"1A", "2A"}, Range: true}}
-	if got := chunkParams(small, 150); len(got) != 1 || got[0][0] != "1A@param_a$2A@param_a" {
-		t.Fatalf("小范围: %v", got)
-	}
-	// 611 档按 150 分片 → 5 片，每片不超过 150 档
-	big := make([]string, 611)
-	for i := range big {
-		big[i] = fmt.Sprintf("%dA", i+1)
-	}
-	groups := []ParamGroup{{Code: "param_b", Values: big, Range: true}}
-	chunks := chunkParams(groups, 150)
-	if len(chunks) != 5 {
-		t.Fatalf("期望 5 片，得到 %d", len(chunks))
-	}
-	total := 0
-	for _, c := range chunks {
-		n := len(strings.Split(c[0], "$"))
-		if n > 150 {
-			t.Fatalf("单片 %d 档超过 150", n)
-		}
-		total += n
-	}
-	if total != 611 {
-		t.Fatalf("总档位 %d != 611", total)
-	}
-	// 非范围组不分片（名=值 的多值 OR 不拆）
-	eq := []ParamGroup{{Code: "param_c", Values: []string{"X", "Y"}}, {Code: "param_d", Values: big[:400]}}
-	chunks = chunkParams(eq, 150)
-	if len(chunks) != 1 {
-		t.Fatalf("非范围组不应分片: %d 片", len(chunks))
-	}
-}
-
 func TestPackageNameNotSplit(t *testing.T) {
 	r := newParamResolver(&Facets{
 		Brands:    []FacetItem{{Label: "TDK", Value: "1"}},
@@ -220,27 +181,5 @@ func TestPackageNameNotSplit(t *testing.T) {
 	_, brands, _, err := r.resolveParamExprs([]string{"品牌=TDK"})
 	if err != nil || len(brands) != 1 {
 		t.Fatalf("品牌: %v %v", brands, err)
-	}
-}
-
-func TestChunkParamsPagination(t *testing.T) {
-	// 分片后要取全局前 N 名：need = page*limit，每片页数 = ceil(need/30)
-	big := make([]string, 300)
-	for i := range big {
-		big[i] = fmt.Sprintf("%d", i+1)
-	}
-	chunks := chunkParams([]ParamGroup{{Code: "p", Values: big, Range: true}}, 150)
-	if len(chunks) != 2 {
-		t.Fatalf("期望 2 片，得到 %d", len(chunks))
-	}
-	// 合并后覆盖全部 300 个值
-	seen := map[string]bool{}
-	for _, c := range chunks {
-		for _, v := range strings.Split(c[0], "$") {
-			seen[v] = true
-		}
-	}
-	if len(seen) != 300 {
-		t.Fatalf("分片丢失取值: %d", len(seen))
 	}
 }

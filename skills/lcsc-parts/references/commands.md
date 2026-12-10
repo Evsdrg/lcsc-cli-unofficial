@@ -14,7 +14,7 @@ lcsc-cli search "<关键词>" [--brand 74] [--package 封装] [--param "名=值"
 
 > 起购量 `minOrderQty`：现货=拆零倍数 `splitRatio`（芯片 1/5，阻容 100）；预定=PC 商品页 `convesionRatio`（真实代采倍数）。不要用 `minWholeNumber`（整包装数量）当起购量。
 
-带 `--brand/--package/--param/--minprice/--maxprice` 时，因 Search 接口本身不支持服务端过滤，会改为在 list 接口上做服务端过滤（支持 `--page` 分页），结果是真实命中集。
+带 `--brand`、`--package`、`--param` 或价格条件时，先从搜索首页确定候选分类，再用列表接口执行筛选和分页。需要覆盖整个已知分类时，用 `filter --catalog <id>`。
 `--keyword` 可作为位置参数的替代写法。
 
 ## part — 单料详情
@@ -43,13 +43,13 @@ lcsc-cli filter --catalog <id> [--keyword <词>] [--brand id,id] [--package 封�
   - `"温度精度<=±0.5℃"` / `"湿度精度<=±3%RH"` 精度类参数也支持范围（± 前缀按误差幅度比较；也可写 `"温度精度=±0.5℃"` 精确枚举）
   - `"值@param_13056"` 直接给编码
   - 另支持 `"品牌=WCH(沁恒)"`、`"封装=QFN-32(4x4)"` 以名取值
-  - 多个 `--param` 之间为 AND；**取值/编码非法会直接报错（退出码 1），不会静默返回空**
-  - ⚠ `--package` 与 `"封装=..."` **不按逗号拆分**：立创 94% 的封装名本身含逗号（`SMD,4x4mm`）。多个封装请重复 `--package`（`--package A --package B`）。
-  - ⚠ `--brand` 只接受**品牌名**（如 `--brand "TI(德州仪器)"`）或**品牌 id**（`--brand 74`），不支持 `--brand "TDK,顺络"` 这种逗号多值；多品牌请重复 `--brand` 或用 `--param "品牌=..."`
-- **范围参数过大时自动分片**：如 `"额定电流>=3A"`（611 个档位）超过单次请求上限（约 160 档）时会自动拆成多片查询并合并（实测 5 片约 2.4s）。分片时每片取接口上限 30 条、合并后在本地按 `--sort` 排序并分页；输出 `note` 会提示「范围参数已分 N 片查询」，`total` 仅为单片显示值。⚠ 候选集是「每片前 30 条」的并集，**不等于全量命中集**——范围很大时请叠加 `--brand/--package/--minprice` 收窄，或拆成多个小范围分别查。
+  - 不同参数之间为 AND，同一参数的多值为 OR。非法取值或编码返回退出码 1。
+  - `--package` 和 `"封装=..."` 保留封装名内的逗号，例如 `SMD,4x4mm`。多个封装可重复写 `--package`。
+  - `--brand` 接受品牌 ID，可写 `--brand 74,123` 或重复传入。按品牌名称筛选可用 `--param "品牌=名称"`。
+- 查询条件编码后过长时，自动将多值参数拆成多个列表请求。CLI 从各分片读取分页所需的候选、按 C 编号去重，再在已读取的候选中排序和分页。价格和库存可在本地排序，综合和销量按各分片的顺序交错合并。分片时 `total` 和 `facets` 来自首个分片，`hasMore` 表示还有或可能还有后续候选。深页超过查询预算时会提示收窄条件。
 - 不知参数名/可选值先跑 `--facets`（列出品牌、封装、各参数编码与可选值）。注意：部分小分类（如 PM2.5 传感器）立创没有配置参数 facet，此时返回只有 `brands/standards/arranges/total`、无 `params`，脚本解析需容错。
 - `--limit` 上限 30。**`total` 封顶显示 500，且分页约只能取到 1500 条**——大分类务必先用 `--param`/`--brand`/`--minprice` 收窄，输出会带 `capped`/`note` 提示。
-- 默认只返回现货；无现货结果时会提示预定候选，加 `--preorder` 查看预定料（语义同 `search`）。
+- 默认只返回现货。首页无现货结果时会检查各分片的第一页，并提示查到的预定候选。加 `--preorder` 可同时查看现货与预定料。
 - 注意：facet 能力筛选会漏掉「能力达标但未标注」的料（如某 I2S 功放「通道数=-」），关键件需用 `search`/`part` 复核。
 
 ## substitute — 替代料
@@ -77,7 +77,7 @@ lcsc-cli eda <C编号|型号> [--what symbol|footprint|both] [--out 目录] [--j
 lcsc-cli bom [文件|-] [--qty N] [--json]     # 每行 "C编号 [数量]"，省略/- 读 stdin
 ```
 批量查库存、按数量取阶梯价、算整单金额；缺料/缺货行标出。`--qty` 为无数量行的默认数量。
-BOM 首列必须是 C 编号；型号/描述等无法识别的行会在 stderr 逐行列出并告警（不再静默丢弃），需先用 `resolve` 转成 C 号。
+BOM 首列必须是完整 C 编号。显式数量须为正整数，可用 `#` 写注释。无效行会在 stderr 逐行报告，其余有效行继续计算，JSON 用 `skippedCount` 标记跳过行数。无有效行返回 1，读取中断返回 3。
 
 输出同时给「物料清单按需求量估算」与「实际采购金额（按起购量下单）」两个数：
 - 起购量按购买方式取：现货=`splitRatio`（拆零倍数），预定=`convesionRatio`（PC 页真实代采倍数）。
@@ -98,5 +98,4 @@ lcsc-cli catalogs [--match 名称] [--leaf] [--json]
 - **数值校验**：`--limit/--page/--qty/--catalog/--minprice/--maxprice` 非法值报错退出码 1，不会静默变 0。
 - **退出码**：成功 0；参数/用法错误 1；未查到 2；接口/网络错误 3。`catalogs` 无匹配也返回 2。
 - **resolve 的 `exactMatch`**：`--json` 输出含 `exactMatch` 布尔值；`false` 表示没有型号完全同名的料，`candidates` 是模糊匹配结果（仍 exit 0，需自行判断是否可用）。
-- **search 的过滤**：`--brand/--package/--param/--minprice/--maxprice` 走 list 接口服务端过滤（真实命中集），空则退出 2；不带过滤时仍走 Search 接口。
 - **--limit**：上限 30（search/filter 均生效并提示）；BOM 为并发查询，库存不足的行会标注。

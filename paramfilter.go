@@ -11,20 +11,15 @@ import (
 const (
 	// listTotalCap 是列表接口 total 字段的显示封顶值；真实总数可能更多。
 	listTotalCap = 500
-	// listFetchLimit 是分页大约能取到的条数上限（page50≈1500），再往后返回空。
+	// listFetchLimit 是分页实测约能取到的条数上限。
 	listFetchLimit = 1500
-	// maxRangeExpand 是单个范围表达式在**一次请求**里最多展开的取值数，防止 query string 过长导致 HTTP 414。
-	// 实测：160 档（约 3.9KB URL）可用，180 档（约 4.4KB）就 414。
-	// 超过该值的范围会由 chunkParams 分片查询后合并（如 额定电流>=3A 有 611 档 → 5 片）。
-	maxRangeExpand = 150
 )
 
 // ParamGroup 是同一参数的一组取值。接口里同一参数的多值用 $ 连接表示 OR，
-// 不同参数之间是 AND。Range 标记该组由范围表达式展开，取值过多时可按片拆分。
+// 不同参数之间是 AND。
 type ParamGroup struct {
-	Code   string   // 参数编码，如 param_11295_n
-	Values []string // 取值列表
-	Range  bool     // 是否由范围展开（只有范围组允许分片）
+	Code   string
+	Values []string
 }
 
 // String 返回接口参数格式：v1@code$v2@code...
@@ -34,46 +29,6 @@ func (g ParamGroup) String() string {
 		parts[i] = v + "@" + g.Code
 	}
 	return strings.Join(parts, "$")
-}
-
-// chunkParams 把参数组按单次请求可承载的取值数分片。
-// GET 的 query string 约 180 个「值@编码」项就会 414（实测 160 档可用）。
-// 分片只对 Range 组做：同参数多值本就是 OR，逐片查询再合并是等价的。
-func chunkParams(groups []ParamGroup, maxPerChunk int) [][]string {
-	if maxPerChunk <= 0 {
-		maxPerChunk = maxRangeExpand
-	}
-	base := make([]string, len(groups))
-	for i, g := range groups {
-		base[i] = g.String()
-	}
-	for i, g := range groups {
-		if !g.Range || len(g.Values) <= maxPerChunk {
-			continue
-		}
-		var out [][]string
-		for start := 0; start < len(g.Values); start += maxPerChunk {
-			end := start + maxPerChunk
-			if end > len(g.Values) {
-				end = len(g.Values)
-			}
-			sub := make([]ParamGroup, len(groups))
-			copy(sub, groups)
-			sub[i] = ParamGroup{Code: g.Code, Values: g.Values[start:end], Range: true}
-			out = append(out, chunkParams(sub, maxPerChunk)...)
-		}
-		return out
-	}
-	return [][]string{base}
-}
-
-// firstChunk 返回第一片参数（提示场景只需少量候选，不必跑全部分片）。
-func firstChunk(groups []ParamGroup) []string {
-	chunks := chunkParams(groups, maxRangeExpand)
-	if len(chunks) == 0 {
-		return nil
-	}
-	return chunks[0]
 }
 
 // paramResolver 汇总一个分类的筛选面，用于把人类可读的 --param 表达式
@@ -144,7 +99,7 @@ func (r *paramResolver) resolveParamExprs(raw []string) (params []ParamGroup, br
 			if len(vals) == 0 {
 				return nil, nil, nil, fmt.Errorf("参数 %q 没有满足 %s%s 的取值", name, re.op, re.val)
 			}
-			params = append(params, ParamGroup{Code: pf.ParameterCode, Values: vals, Range: true})
+			params = append(params, ParamGroup{Code: pf.ParameterCode, Values: vals})
 			continue
 		}
 

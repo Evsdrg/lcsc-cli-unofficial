@@ -4,12 +4,13 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"unicode"
 )
 
 // bomLine 是从 BOM 输入解析出的一行有效需求。
@@ -18,68 +19,69 @@ type bomLine struct {
 	Qty  int
 }
 
-// parseBomReader 解析 BOM 文本。返回有效行与无法识别的行（含行号，供告警）。
-// 首列必须是 C 编号；空行与 # 注释跳过。
-func parseBomReader(sc *bufio.Scanner, qtyDefault int) (lines []bomLine, skipped []string) {
-	re := regexp.MustCompile(`^([Cc][0-9]+)`)
-	lineNo := 0
-	for sc.Scan() {
-		lineNo++
-		s := strings.TrimSpace(sc.Text())
-		if s == "" || strings.HasPrefix(s, "#") {
-			continue
-		}
-		fields := strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == '\t' || r == ' ' || r == ';' })
+// parseBomReader checks the complete C number and any explicit quantity.
+func parseBomReader(r io.Reader, qtyDefault int) (lines []bomLine, skipped []string, err error) {
+	sc := bufio.NewScanner(r)
+	for lineNo := 1; sc.Scan(); lineNo++ {
+		text, _, _ := strings.Cut(sc.Text(), "#")
+		fields := strings.FieldsFunc(text, func(r rune) bool { return r == ',' || r == ';' || unicode.IsSpace(r) })
 		if len(fields) == 0 {
 			continue
 		}
-		m := re.FindStringSubmatch(fields[0])
-		if m == nil {
-			skipped = append(skipped, fmt.Sprintf("第 %d 行: %s", lineNo, clipText(s, 60)))
+		line, issue := parseBomFields(fields, qtyDefault)
+		if issue != "" {
+			skipped = append(skipped, fmt.Sprintf("第 %d 行（%s）: %s", lineNo, issue, clipText(strings.TrimSpace(text), 60)))
 			continue
 		}
-		q := qtyDefault
-		if len(fields) > 1 {
-			if v, err := strconv.Atoi(fields[1]); err == nil && v > 0 {
-				q = v
-			}
-		}
-		lines = append(lines, bomLine{Code: strings.ToUpper(m[1]), Qty: q})
+		lines = append(lines, line)
 	}
-	return lines, skipped
+	if err := sc.Err(); err != nil {
+		return nil, nil, fmt.Errorf("读取 BOM: %w", err)
+	}
+	return lines, skipped, nil
+}
+
+func parseBomFields(fields []string, qtyDefault int) (bomLine, string) {
+	if !reCcode.MatchString(fields[0]) {
+		return bomLine{}, "首列需为完整 C 编号，型号可先用 resolve 转换"
+	}
+	if len(fields) > 2 {
+		return bomLine{}, "只允许 C 编号与数量两列"
+	}
+	qty := qtyDefault
+	if len(fields) == 2 {
+		var err error
+		qty, err = strconv.Atoi(fields[1])
+		if err != nil || qty <= 0 {
+			return bomLine{}, "数量须为正整数"
+		}
+	}
+	return bomLine{Code: normalizeCode(fields[0]), Qty: qty}, ""
 }
 
 // cmdBom 批量查询一份 BOM（C 编号列表），输出库存、单价与整单金额。
-// 输入可来自文件或 stdin（每行 "C8734" 或 "C8734 100" / "C8734,100"）。
 func cmdBom(ctx context.Context, c *Client, file string, qtyDefault int, jsonOut bool) int {
-	var sc *bufio.Scanner
-	if file == "" || file == "-" {
-		sc = bufio.NewScanner(os.Stdin)
-	} else {
+	var reader io.Reader = os.Stdin
+	if file != "" && file != "-" {
 		f, err := os.Open(file)
 		if err != nil {
 			return failErr(err)
 		}
 		defer f.Close()
-		sc = bufio.NewScanner(f)
+		reader = f
 	}
-
-	lines, skipped := parseBomReader(sc, qtyDefault)
-	if len(lines) == 0 {
-		fmt.Fprintln(os.Stderr, "未从输入解析到任何 C 编号")
-		if len(skipped) > 0 {
-			fmt.Fprintf(os.Stderr, "以下 %d 行无法识别（BOM 首列需为 C 编号，型号请先用 resolve 转 C 号）:\n", len(skipped))
-			for _, s := range skipped {
-				fmt.Fprintln(os.Stderr, "  "+s)
-			}
-		}
-		return 1
+	lines, skipped, err := parseBomReader(reader, qtyDefault)
+	if err != nil {
+		return failErr(err)
 	}
 	if len(skipped) > 0 {
-		fmt.Fprintf(os.Stderr, "⚠ 跳过 %d 行无法识别的输入（BOM 首列需为 C 编号，型号请先用 resolve 转 C 号）:\n", len(skipped))
+		fmt.Fprintf(os.Stderr, "⚠ 跳过 %d 行无效 BOM 输入\n", len(skipped))
 		for _, s := range skipped {
 			fmt.Fprintln(os.Stderr, "  "+s)
 		}
+	}
+	if len(lines) == 0 {
+		return failUsage("BOM 无有效行")
 	}
 
 	type row struct {
@@ -119,11 +121,7 @@ func cmdBom(ctx context.Context, c *Client, file string, qtyDefault int, jsonOut
 			}
 			r.PurchaseInfo = pi
 			r.MinBuy = pi.MinOrderQty
-			// 实际下单量 = max(需求量, 起购量)；需求已超过起购量时按需求量下单。
-			if r.MinBuy > 0 && int64(ln.Qty) < r.MinBuy {
-				r.BelowMOQ = true
-				r.OrderQty = int(r.MinBuy)
-			}
+			r.OrderQty, r.BelowMOQ = bomOrderQty(ln.Qty, r.MinBuy)
 			// 两个口径分开算：需求量单价 vs 实际下单量单价（阶梯价可能不同档）。
 			r.UnitPrice = priceAtQty(p.PriceList, ln.Qty)
 			r.OrderPrice = priceAtQty(p.PriceList, r.OrderQty)
@@ -150,6 +148,9 @@ func cmdBom(ctx context.Context, c *Client, file string, qtyDefault int, jsonOut
 	}
 	if jsonOut {
 		out := map[string]interface{}{"items": rows, "total": total, "orderTotal": orderTotal}
+		if len(skipped) > 0 {
+			out["skippedCount"] = len(skipped)
+		}
 		if shortage > 0 {
 			out["shortageCount"] = shortage
 		}
@@ -193,6 +194,13 @@ func cmdBom(ctx context.Context, c *Client, file string, qtyDefault int, jsonOut
 		fmt.Printf("⚠ %d 行需求数量低于最小起订量（请按「采购成本」列备货/报价）\n", belowMOQ)
 	}
 	return 0
+}
+
+func bomOrderQty(qty int, minBuy int64) (int, bool) {
+	if int64(qty) < minBuy {
+		return int(minBuy), true
+	}
+	return qty, false
 }
 
 // resolveProduct 通过搜索+列表接口取到带价格库存的 Product（带缓存）。

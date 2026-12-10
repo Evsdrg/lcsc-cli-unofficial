@@ -154,11 +154,7 @@ func cmdResolve(ctx context.Context, c *Client, query string, f flags) int {
 		if pickExact(items, code) == nil {
 			return failEmpty()
 		}
-		rows, err := enrichSearch(ctx, c, code, items, f)
-		if err != nil {
-			return failErr(err)
-		}
-		return outputResolve(code, rows, f, true)
+		return outputResolve(code, enrichSearch(ctx, c, code, items, f), f, true)
 	}
 
 	items, err := c.Search(ctx, query, 1, f.limit, f.sort, !f.preorder)
@@ -171,10 +167,7 @@ func cmdResolve(ctx context.Context, c *Client, query string, f flags) int {
 		}
 		return failEmpty()
 	}
-	rows, err := enrichSearch(ctx, c, query, items, f)
-	if err != nil {
-		return failErr(err)
-	}
+	rows := enrichSearch(ctx, c, query, items, f)
 
 	// 默认只保留与查询型号完全一致的（消歧）；--all 保留全部模糊匹配
 	var matched []searchRow
