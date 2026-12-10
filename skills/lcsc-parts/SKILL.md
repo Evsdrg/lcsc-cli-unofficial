@@ -1,0 +1,45 @@
+---
+name: lcsc-parts
+description: 查询立创商城（嘉立创 LCSC / szlcsc.com）元器件——搜料、单价与阶梯价、库存、封装、参数、数据手册下载、替代料、按分类+参数筛选、BOM 批量比价、EasyEDA 符号/封装导出。用户要选型、比价、查库存/交期、找替代料、下载手册、核算 BOM 时使用。
+allowed-tools: Bash(lcsc-cli:*)
+---
+
+# lcsc-parts
+
+`lcsc-cli` 单二进制查询立创商城元器件（非官方只读接口，匿名可用）。
+
+**基本规则**
+- 要程序解析就加 `--json`：stdout 纯 JSON，错误/过期提醒走 stderr。
+- `pdf`、`eda` 是落盘命令：加 `--out <目录>` 才写文件；只加 `--json` 时只输出、不落盘。
+
+## 任务 → 命令
+
+| 需求 | 命令 |
+|---|---|
+| 按型号/关键词搜料 | `lcsc-cli search "<关键词>" --json` |
+| 详情（参数/阶梯价/库存/交期/手册链接） | `lcsc-cli part C8734 --json` |
+| 型号对应哪些 C 号 | `lcsc-cli resolve <型号> --all --json` |
+| 按分类 + 参数选型 | `lcsc-cli filter --catalog <id> --param "名=值" --facets --json` |
+| 替代料并比价 | `lcsc-cli substitute C8734 --price --json` |
+| 下载数据手册 / 认证 | `lcsc-cli pdf C8734 --type all --out ./docs` |
+| 导出 EasyEDA 符号/封装 | `lcsc-cli eda C8734 --out ./eda` |
+| BOM 批量核算 | `lcsc-cli bom bom.txt --json` |
+| 查分类 id | `lcsc-cli catalogs --match 单片机` |
+
+## 通用参数
+
+| 参数 | 含义 |
+|---|---|
+| `--json` | 输出纯 JSON |
+| `--limit N` | 条数（默认 10，列表上限 30） |
+| `--sort N` | 0 综合 · 1 价升 · 2 价降 · 6 销量 · 8 库存降 · 9 库存升 |
+| `--stock` | 仅显示有库存 |
+| `--k v` / `--k=v` | 两种写法等价 |
+
+退出码：`0` 成功 · `1` 用法/参数错误 · `2` 未查到 · `3` 接口/网络错误。
+
+## 详细参考
+
+- `references/commands.md` — 各子命令完整用法与参数
+- `references/output.md` — `--json` 输出字段
+- `references/login-cache.md` — 登录与缓存/归档

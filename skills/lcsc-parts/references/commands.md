@@ -1,0 +1,61 @@
+# 子命令参考
+
+## search — 搜索
+```bash
+lcsc-cli search "<关键词>" [--limit N] [--sort N] [--stock] [--json]
+```
+接受关键词或 C 编号，自动补全库存与起价。同型号常有多个 C 号，需要对比时用 `resolve`。
+
+## part — 单料详情
+```bash
+lcsc-cli part <C编号|型号> [--json]
+```
+参数表、阶梯价、库存（江苏/广东仓分列）、最小包装、交期、券、数据手册相对路径。
+
+## resolve — 型号 → 全部候选 C 号
+```bash
+lcsc-cli resolve <型号|C编号> [--all] [--json]
+```
+默认列「型号精确一致」的 C 号（按库存降序）；`--all` 含模糊变体（如 `LM358B`）。输出带品牌/封装/包装/库存/起价。
+
+## filter — 分类 + 条件筛选
+```bash
+lcsc-cli filter --catalog <id> [--keyword <词>] [--brand id,id] [--package 封装] \
+  [--param "名=值"] [--arrange 包装] [--minprice N] [--maxprice N] \
+  [--stock] [--sort N] [--limit N] [--page N] [--facets] [--json]
+```
+- `--catalog` 必填，分类 id 用 `catalogs --match <名称>` 查（如 `单片机(MCU/MPU/SOC)`=11329）。
+- `--param`：`"CPU内核=ARM Cortex-M7"`（按名自动解析编码）或 `"ARM Cortex-M7@param_13056"`（直接给编码）。
+- 不知参数名/可选值先跑 `--facets`（列出品牌、封装、各参数编码与可选值）。
+- `--limit` 上限 30；`total` 封顶约 500（接口特性）。
+
+## substitute — 替代料
+```bash
+lcsc-cli substitute <C编号> [--price] [--json]
+```
+列出替代料（含相似度与标签，国产+海外）；`--price` 并发补全每条库存/起价并与原型号对比。
+
+## pdf — 数据手册 / 认证下载（落盘）
+```bash
+lcsc-cli pdf <C编号|型号> [--type spec|cert|all] [--out 目录] [--list] [--json]
+```
+- `--type spec`（默认）规格书；`cert` 认证（ROHS/REACH/材料声明）；`all` 全部。
+- `--list` 只列文件+URL；`--out` 指定目录；`--json` 只输出清单不下载。
+
+## eda — EasyEDA 符号/封装导出（落盘）
+```bash
+lcsc-cli eda <C编号|型号> [--what symbol|footprint|both] [--out 目录] [--json]
+```
+导出原理图符号与封装 JSON 到 `--out`；`--json` 只输出不落盘。附 3D 模型名与元信息（无现成 `.step`）。
+
+## bom — BOM 批量核算
+```bash
+lcsc-cli bom [文件|-] [--qty N] [--json]     # 每行 "C编号 [数量]"，省略/- 读 stdin
+```
+批量查库存、按数量取阶梯价、算整单金额；缺料/缺货行标出。`--qty` 为无数量行的默认数量。
+
+## catalogs — 分类树
+```bash
+lcsc-cli catalogs [--match 名称] [--json]
+```
+查 `filter --catalog` 需要的分类 id。
