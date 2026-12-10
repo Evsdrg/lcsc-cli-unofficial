@@ -113,9 +113,10 @@ func toProductRow(p Product) productRow {
 	}
 }
 
-// enrichSearch 对搜索结果按 catalog 回查 list 接口补全库存/价格；
-// 若给了 --brand/--package/--param/--minprice/--maxprice 等过滤条件，
-// 则在搜索结果集上真正按条件过滤（而不是只影响补全），过滤后为空即无结果。
+// enrichSearch 对搜索结果按 catalog 回查 list 接口补全库存/价格。
+// 无过滤条件时：对 Search 返回的每条结果在 list 接口按 code 补全。
+// 有过滤条件时：Search 接口本身不支持服务端过滤（实测传 brand/param 无效），
+// 因此改用 list 接口（支持 keyword + 全部过滤条件）做服务端过滤，返回真实命中集。
 func enrichSearch(ctx context.Context, c *Client, query string, items []SearchProduct, f flags) ([]searchRow, error) {
 	hasFilter := len(f.brands) > 0 || len(f.packages) > 0 || len(f.arranges) > 0 ||
 		len(f.params) > 0 || f.minPrice > 0 || f.maxPrice > 0
@@ -125,28 +126,15 @@ func enrichSearch(ctx context.Context, c *Client, query string, items []SearchPr
 			catalogs[it.CatalogID] = true
 		}
 	}
+
+	if hasFilter {
+		return searchWithFilter(ctx, c, query, catalogs, f)
+	}
+
 	byCode := map[string]Product{}
 	for cat := range catalogs {
-		var params []string
-		brands := append([]string{}, f.brands...)
-		stds := append([]string{}, f.packages...)
-		if len(f.params) > 0 {
-			_, ff, err := c.List(ctx, ListQuery{Catalog: cat, Page: 1, PageSize: 1})
-			if err != nil {
-				return nil, err
-			}
-			ps, pbs, pss, err := newParamResolver(ff).resolveParamExprs(f.params)
-			if err != nil {
-				return nil, err
-			}
-			params = ps
-			brands = append(brands, pbs...)
-			stds = append(stds, pss...)
-		}
-		// 列表接口按 keyword+过滤条件取结果（接口上限 30），用于过滤与补全。
 		prods, _, err := c.List(ctx, ListQuery{Catalog: cat, Keyword: query, Page: 1, PageSize: 30,
-			Sort: f.sort, InStock: f.stock, Brands: brands, Standards: stds, Arranges: f.arranges,
-			Params: params, PriceMin: f.minPrice, PriceMax: f.maxPrice})
+			Sort: f.sort, InStock: f.stock})
 		if err == nil {
 			for _, p := range prods {
 				byCode[strings.ToUpper(p.Code)] = p
@@ -156,9 +144,6 @@ func enrichSearch(ctx context.Context, c *Client, query string, items []SearchPr
 	rows := make([]searchRow, 0, len(items))
 	for _, it := range items {
 		p, ok := byCode[strings.ToUpper(it.Code)]
-		if hasFilter && !ok {
-			continue // 不满足过滤条件的搜索结果直接剔除
-		}
 		r := searchRow{Code: it.Code, Model: it.Model, Brand: it.BrandName, Package: it.Standard,
 			CatalogID: it.CatalogID, CatalogName: it.CatalogName, PriceText: "-"}
 		if ok {
@@ -171,6 +156,63 @@ func enrichSearch(ctx context.Context, c *Client, query string, items []SearchPr
 		rows = append(rows, r)
 	}
 	return rows, nil
+}
+
+// searchWithFilter 在 list 接口上做服务端过滤（search 接口不支持参数过滤）。
+// catalog 集合由 Search 结果推导；每个 catalog 按「该分类自己的参数编码」+ keyword+条件查询后合并去重。
+func searchWithFilter(ctx context.Context, c *Client, query string, catalogs map[int64]bool, f flags) ([]searchRow, error) {
+	if len(catalogs) == 0 {
+		return nil, nil
+	}
+	seen := map[string]bool{}
+	rows := make([]searchRow, 0, f.limit)
+	for cat := range catalogs {
+		// 参数编码按分类不同，必须逐个分类解析，不能跨分类合并。
+		var params, pBrands, pStds []string
+		if len(f.params) > 0 {
+			_, ff, err := c.List(ctx, ListQuery{Catalog: cat, Page: 1, PageSize: 1})
+			if err != nil {
+				return nil, err
+			}
+			params, pBrands, pStds, err = newParamResolver(ff).resolveParamExprs(f.params)
+			if err != nil {
+				return nil, err
+			}
+		}
+		brands := append(append([]string{}, f.brands...), pBrands...)
+		stds := append(append([]string{}, f.packages...), pStds...)
+		prods, _, err := c.List(ctx, ListQuery{Catalog: cat, Keyword: query, Page: f.page, PageSize: f.limit,
+			Sort: f.sort, InStock: f.stock, Brands: brands, Standards: stds, Arranges: f.arranges,
+			Params: params, PriceMin: f.minPrice, PriceMax: f.maxPrice})
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range prods {
+			key := strings.ToUpper(p.Code)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			rows = append(rows, toSearchRow(p))
+		}
+	}
+	if len(rows) > f.limit {
+		rows = rows[:f.limit]
+	}
+	return rows, nil
+}
+
+// toSearchRow 把 list 接口的 Product 转成 search 行。
+func toSearchRow(p Product) searchRow {
+	return searchRow{
+		Code: p.Code, Model: p.Model, Brand: p.BrandName, Package: p.Standard,
+		CatalogID: p.CatalogID, CatalogName: p.CatalogName,
+		Stock: p.TotalStock, StockUnit: p.StockUnit, StockJS: p.JsWarehouseStock, StockGD: p.GdWarehouseStock,
+		PackageUnit: p.PackageUnit, PackageNumber: p.PackageNumber, MinBuyNumber: p.MinWholeNumber,
+		Weight: p.ProductWeight, ProductCycle: p.ProductCycle,
+		Coupon:   couponView{Amount: p.CouponAmount, Threshold: p.CouponThreshold},
+		HasPrice: true, PriceBreaks: p.PriceList, PriceText: firstPrice(p.PriceList),
+	}
 }
 
 // cmdFilter 按分类 + 条件筛选。

@@ -2,9 +2,13 @@
 
 ## search — 搜索
 ```bash
-lcsc-cli search "<关键词>" [--limit N] [--sort N] [--stock] [--json]
+lcsc-cli search "<关键词>" [--limit N] [--page N] [--sort N] [--stock] [--json]
+lcsc-cli search "<关键词>" [--brand 74] [--package 封装] [--param "名=值"] [--minprice N] [--maxprice N]
 ```
 接受关键词或 C 编号，自动补全库存与起价。同型号常有多个 C 号，需要对比时用 `resolve`。
+
+带 `--brand/--package/--param/--minprice/--maxprice` 时，因 Search 接口本身不支持服务端过滤，会改为在 list 接口上做服务端过滤（支持 `--page` 分页），结果是真实命中集。
+`--keyword` 可作为位置参数的替代写法。
 
 ## part — 单料详情
 ```bash
@@ -72,5 +76,5 @@ lcsc-cli catalogs [--match 名称] [--leaf] [--json]
 - **参数作用域**：每个子命令只接受自己的参数，用错（如 `part --catalog`）会明确报错，不再静默忽略。
 - **数值校验**：`--limit/--page/--qty/--catalog/--minprice/--maxprice` 非法值报错退出码 1，不会静默变 0。
 - **退出码**：成功 0；参数/用法错误 1；未查到 2；接口/网络错误 3。`catalogs` 无匹配也返回 2。
-- **search 的过滤**：`--brand/--package/--param/--minprice/--maxprice` 在搜索结果页内生效（结果集为过滤后），空则退出 2。
+- **search 的过滤**：`--brand/--package/--param/--minprice/--maxprice` 走 list 接口服务端过滤（真实命中集），空则退出 2；不带过滤时仍走 Search 接口。
 - **--limit**：上限 30（search/filter 均生效并提示）；BOM 为并发查询，库存不足的行会标注。

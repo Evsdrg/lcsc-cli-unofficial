@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseFlagsBasic(t *testing.T) {
 	f, pos, code := parseFlags([]string{"STM32F103", "--limit", "5", "--json", "--stock"})
@@ -97,5 +100,34 @@ func TestParseFlagsFloat(t *testing.T) {
 	f, _, code := parseFlags([]string{"--minprice", "0.5", "--maxprice=2.5"})
 	if code != 0 || f.minPrice != 0.5 || f.maxPrice != 2.5 {
 		t.Fatalf("code=%d f=%+v", code, f)
+	}
+}
+
+func TestCheckFlagScope(t *testing.T) {
+	cases := []struct {
+		cmd  string
+		args []string
+		want string // 空串=通过
+	}{
+		{"search", []string{"ESP32", "--limit", "5", "--json"}, ""},
+		{"search", []string{"ESP32", "--out", "/tmp"}, "不支持参数 --out"},
+		{"part", []string{"C244368", "--catalog", "9"}, "不支持参数 --catalog"},
+		{"filter", []string{"--catalog", "11329", "--facets"}, ""},
+		{"search", []string{"--facets"}, "不支持参数 --facets"},
+		{"bom", []string{"--qty", "10"}, ""},
+		{"pdf", []string{"--type", "all", "--out", "x"}, ""},
+		{"unknowncmd", []string{"--whatever"}, ""}, // 未登记的命令不拦截
+	}
+	for _, c := range cases {
+		got := checkFlagScope(c.cmd, c.args)
+		if c.want == "" {
+			if got != "" {
+				t.Errorf("checkFlagScope(%q,%v) = %q, 期望通过", c.cmd, c.args, got)
+			}
+			continue
+		}
+		if !strings.Contains(got, c.want) {
+			t.Errorf("checkFlagScope(%q,%v) = %q, 期望包含 %q", c.cmd, c.args, got, c.want)
+		}
 	}
 }

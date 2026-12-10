@@ -19,6 +19,7 @@ allowed-tools: Bash(lcsc-cli:*)
 | 需求 | 命令 |
 |---|---|
 | 按型号/关键词搜料 | `lcsc-cli search "<关键词>" --json` |
+| 搜料 + 品牌/参数/价格过滤 | `lcsc-cli search "<关键词>" --brand 74 --param "CPU内核=RISC-V4C" --json` |
 | 详情（参数/阶梯价/库存/交期/手册链接） | `lcsc-cli part C8734 --json` |
 | 型号对应哪些 C 号 | `lcsc-cli resolve <型号> --all --json` |
 | 按分类 + 参数选型 | `lcsc-cli filter --catalog <id> --param "名=值" --facets --json` |
@@ -33,12 +34,14 @@ allowed-tools: Bash(lcsc-cli:*)
 | 参数 | 含义 |
 |---|---|
 | `--json` | 输出纯 JSON |
-| `--limit N` | 条数（默认 10，列表上限 30） |
+| `--limit N` | 条数（默认 10，上限 30，超出会提示） |
+| `--page N` | 页码（默认 1，search/filter 均支持） |
 | `--sort N` | 0 综合 · 1 价升 · 2 价降 · 6 销量 · 8 库存降 · 9 库存升 |
 | `--stock` | 仅显示有库存 |
 | `--k v` / `--k=v` | 两种写法等价 |
 
 退出码：`0` 成功 · `1` 用法/参数错误 · `2` 未查到 · `3` 接口/网络错误。
+参数只对其所属子命令有效，用错会报错；数值参数非法值会报错（不会静默变 0）。
 
 ## 详细参考
 
