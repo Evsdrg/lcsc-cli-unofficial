@@ -75,6 +75,20 @@ func (c *Client) PDFFiles(ctx context.Context, code string, id int64) ([]PDFFile
 		return nil, err
 	}
 	var out []PDFFile
+	// 规格书正文：优先 fileList（真实 PDF 附件），它比 fileTypeVOList 里的 fileUrl 可靠
+	// （后者在新版页面常为 null，linkAddress 只是原厂官网链接）。
+	haveSpec := false
+	for _, f := range r.FileList {
+		if f.AnnexURL == "" {
+			continue
+		}
+		out = append(out, PDFFile{
+			Category: "spec",
+			Name:     f.AnnexRealName,
+			URL:      hostAtta + ensureSlash(f.AnnexURL) + f.URLSign,
+		})
+		haveSpec = true
+	}
 	for _, ft := range r.FileTypeVOList {
 		cat := "cert"
 		if ft.FileType == "pdf_property" {
@@ -83,6 +97,9 @@ func (c *Client) PDFFiles(ctx context.Context, code string, id int64) ([]PDFFile
 		for _, d := range ft.DetailVOList {
 			if d.FileURL == "" {
 				continue
+			}
+			if cat == "spec" && haveSpec {
+				continue // 已由 fileList 提供
 			}
 			out = append(out, PDFFile{
 				Category: cat,
@@ -180,6 +197,18 @@ func cmdPDF(ctx context.Context, c *Client, query string, f flags) int {
 				Name:     fmt.Sprintf("%s_%s_规格书.pdf", code, det.Model),
 				URL:      hostAtta + ensureSlash(det.PdfURL),
 			})
+		}
+		// 新版商品的 detail.pdfUrl 可能为空，回退到附件接口的 fileList。
+		if len(files) == 0 {
+			all, err := c.PDFFiles(ctx, code, id)
+			if err == nil {
+				for _, pf := range all {
+					if pf.Category == "spec" {
+						files = append(files, pf)
+						break
+					}
+				}
+			}
 		}
 	}
 	if ptype == "cert" || ptype == "all" {

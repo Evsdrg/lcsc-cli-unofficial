@@ -321,6 +321,8 @@ func dimOf(unit string) string {
 		return "mem"
 	case "mW", "W":
 		return "power"
+	case "uA", "mA", "A":
+		return "current"
 	case "mV", "V":
 		return "volt"
 	case "kΩ", "Ω":
@@ -350,6 +352,10 @@ func scaleUnit(x float64, unit string) float64 {
 	case "GB":
 		return x * 1024 * 1024
 	case "mW":
+		return x * 0.001
+	case "uA":
+		return x * 0.000001
+	case "mA":
 		return x * 0.001
 	case "mV":
 		return x * 0.001

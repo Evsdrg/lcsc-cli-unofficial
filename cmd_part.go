@@ -32,10 +32,16 @@ func cmdPart(ctx context.Context, c *Client, query string, f flags) int {
 	if prod != nil {
 		out.PriceList, out.TotalStock, out.StockUnit = prod.PriceList, prod.TotalStock, prod.StockUnit
 		out.PackageUnit, out.PackageNumber = prod.PackageUnit, prod.PackageNumber
-		out.MinBuyNumber = prod.MinWholeNumber
 		out.JsStock, out.GdStock = prod.JsWarehouseStock, prod.GdWarehouseStock
 		out.Weight, out.Cycle = prod.ProductWeight, prod.ProductCycle
 		out.CouponAmount, out.CouponThreshold = prod.CouponAmount, prod.CouponThreshold
+		pcInfo := purchaseInfo(*prod, nil)
+		if pcInfo.Type == PurchasePreorder {
+			if pc, err := c.PCPageInfo(ctx, prod.ID); err == nil && pc != nil {
+				pcInfo = purchaseInfo(*prod, pc)
+			}
+		}
+		out.PurchaseInfo = pcInfo
 	}
 	if len(det.Param) == 0 {
 		fmt.Fprintf(os.Stderr, "提示: 立创未提供该料参数，建议 lcsc-cli pdf %s --out . 下载手册核实\n", code)
@@ -50,13 +56,13 @@ func cmdPart(ctx context.Context, c *Client, query string, f flags) int {
 
 type detailView struct {
 	*Detail
-	Code            string
-	PriceList       []PriceBreak
-	TotalStock      int64
-	StockUnit       string
-	PackageUnit     string
-	PackageNumber   int64
-	MinBuyNumber    int64
+	Code          string
+	PriceList     []PriceBreak
+	TotalStock    int64
+	StockUnit     string
+	PackageUnit   string
+	PackageNumber int64
+	PurchaseInfo
 	JsStock         int64
 	GdStock         int64
 	Weight          float64
@@ -70,7 +76,9 @@ func (d detailView) MarshalJSON() ([]byte, error) {
 		"code": d.Code, "model": d.Model, "name": d.Name, "brand": d.BrandName,
 		"package": d.Standard, "category": d.CatalogName, "pdfUrl": d.PdfURL, "param": d.Param,
 		"stock": d.TotalStock, "stockUnit": d.StockUnit, "stockJs": d.JsStock, "stockGd": d.GdStock,
-		"packageUnit": d.PackageUnit, "packageNumber": d.PackageNumber, "minBuyNumber": d.MinBuyNumber,
+		"packageUnit": d.PackageUnit, "packageNumber": d.PackageNumber,
+		"purchaseType": d.Type, "minOrderQty": d.MinOrderQty, "minBuyNumber": d.MinOrderQty, "preorderKind": d.PreorderKind,
+		"groupMinBuyNumber": d.GroupMinBuy, "groupPrice": d.GroupPrice,
 		"weight": d.Weight, "productCycle": d.Cycle,
 		"coupon":      map[string]interface{}{"amount": d.CouponAmount, "threshold": d.CouponThreshold},
 		"priceBreaks": d.PriceList,

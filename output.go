@@ -87,7 +87,13 @@ func printDetail(d detailView) {
 	fmt.Printf("  品牌: %s\n", d.BrandName)
 	fmt.Printf("  封装: %s   分类: %s\n", d.Standard, d.CatalogName)
 	fmt.Printf("  库存: %d %s（江苏仓 %d / 广东仓 %d）\n", d.TotalStock, d.StockUnit, d.JsStock, d.GdStock)
-	fmt.Printf("  最小包装: %d %s   起订: %d   重量: %.4g g   交期: %s\n", d.PackageNumber, d.PackageUnit, d.MinBuyNumber, d.Weight, d.Cycle)
+	fmt.Printf("  最小包装: %d %s   购买: %s   重量: %.4g g   交期: %s\n", d.PackageNumber, d.PackageUnit, d.PurchaseInfo.Text(), d.Weight, d.Cycle)
+	if d.Type == PurchasePreorder && d.PreorderKind == PreorderSourcing {
+		fmt.Println("  ⚠ 该料无现货，属委托代采（立创不主动备货），起购量大且价格需询价")
+	}
+	if d.GroupMinBuy > 0 {
+		fmt.Printf("  立推活动: %.4g 元（需 %d 起，可选；普通价仍可买）\n", d.GroupPrice, d.GroupMinBuy)
+	}
 	if d.CouponAmount > 0 {
 		fmt.Printf("  券: 满 ¥%.0f 减 ¥%.0f\n", d.CouponThreshold, d.CouponAmount)
 	}
@@ -146,22 +152,20 @@ func printFacets(f *Facets) {
 	}
 }
 
-// printProductTable 打印 search/filter/resolve 共用的产品列表表格。
-func printProductTable(prods []Product, withHeader bool) {
+// printProductTable 打印 filter 共用的产品列表表格。
+func printProductTable(rows []productRow) {
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	if withHeader {
-		fmt.Fprintln(tw, "C编号\t型号\t品牌\t封装\t库存\t起价")
-	}
-	for _, p := range prods {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\n", p.Code, p.Model, p.BrandName, p.Standard, p.TotalStock, firstPrice(p.PriceList))
+	fmt.Fprintln(tw, "C编号\t型号\t品牌\t封装\t库存\t购买\t起价")
+	for _, r := range rows {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\t%s\n", r.Code, r.Model, r.Brand, r.Package, r.Stock, r.PurchaseInfo.Text(), firstPrice(r.PriceBreaks))
 	}
 	tw.Flush()
 }
 
-// printSearchRows 打印 searchRow 表格（带包装列）。
+// printSearchRows 打印 searchRow 表格（带包装列和购买方式）。
 func printSearchRows(rows []searchRow) {
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "C编号\t型号\t品牌\t封装\t包装\t库存\t起价")
+	fmt.Fprintln(tw, "C编号\t型号\t品牌\t封装\t包装\t库存\t购买\t起价")
 	for _, r := range rows {
 		pack := ""
 		if r.PackageUnit != "" || r.PackageNumber > 0 {
@@ -171,8 +175,8 @@ func printSearchRows(rows []searchRow) {
 		if r.HasPrice {
 			stock = itoa64(r.Stock)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			r.Code, r.Model, r.Brand, r.Package, pack, stock, r.PriceText)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			r.Code, r.Model, r.Brand, r.Package, pack, stock, r.PurchaseInfo.Text(), r.PriceText)
 	}
 	tw.Flush()
 }

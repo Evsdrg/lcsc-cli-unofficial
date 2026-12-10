@@ -2,10 +2,17 @@
 
 ## search — 搜索
 ```bash
-lcsc-cli search "<关键词>" [--limit N] [--page N] [--sort N] [--stock] [--json]
+lcsc-cli search "<关键词>" [--limit N] [--page N] [--sort N] [--stock] [--preorder] [--json]
 lcsc-cli search "<关键词>" [--brand 74] [--package 封装] [--param "名=值"] [--minprice N] [--maxprice N]
 ```
 接受关键词或 C 编号，自动补全库存与起价。同型号常有多个 C 号，需要对比时用 `resolve`。
+
+**默认只返回现货可购**（立创自有库存）。无现货料（`purchaseType=preorder`）默认被排除；若默认搜索无结果但有预定候选，会在 stderr 列出候选提示。加 `--preorder` 才返回预定料：
+- `preorderKind=sourcing`：委托代采，立创不主动备货，起购量大（常见 1000 起），价格需询价、交期长。
+- `preorderKind=stocked`：立创周期备货，无现货但通常 1 起。
+- `preorderKind=unknown`：尚未取到 PC 页信息，起购量未知。
+
+> 起购量 `minOrderQty`：现货=拆零倍数 `splitRatio`（芯片 1/5，阻容 100）；预定=PC 商品页 `convesionRatio`（真实代采倍数）。不要用 `minWholeNumber`（整包装数量）当起购量。
 
 带 `--brand/--package/--param/--minprice/--maxprice` 时，因 Search 接口本身不支持服务端过滤，会改为在 list 接口上做服务端过滤（支持 `--page` 分页），结果是真实命中集。
 `--keyword` 可作为位置参数的替代写法。
@@ -18,15 +25,15 @@ lcsc-cli part <C编号|型号> [--json]
 
 ## resolve — 型号 → 全部候选 C 号
 ```bash
-lcsc-cli resolve <型号|C编号> [--all] [--json]
+lcsc-cli resolve <型号|C编号> [--all] [--preorder] [--json]
 ```
-默认列「型号精确一致」的 C 号（按库存降序）；`--all` 含模糊变体（如 `LM358B`）。输出带品牌/封装/包装/库存/起价。
+默认列「型号精确一致」的 C 号（按库存降序）；`--all` 含模糊变体（如 `LM358B`）；`--preorder` 含预定料。输出带品牌/封装/包装/库存/购买方式/起价。
 
 ## filter — 分类 + 条件筛选
 ```bash
 lcsc-cli filter --catalog <id> [--keyword <词>] [--brand id,id] [--package 封装] \
   [--param "名=值"] [--arrange 包装] [--minprice N] [--maxprice N] \
-  [--stock] [--sort N] [--limit N] [--page N] [--facets] [--json]
+  [--stock] [--preorder] [--sort N] [--limit N] [--page N] [--facets] [--json]
 ```
 - `--catalog` 必填，分类 id 用 `catalogs --match <名称>` 查（如 `单片机(MCU/MPU/SOC)`=11329）。
 - `--param` 支持四种写法（推荐用「能力筛选」，不必拉全量）：
@@ -39,6 +46,7 @@ lcsc-cli filter --catalog <id> [--keyword <词>] [--brand id,id] [--package 封�
   - 多个 `--param` 之间为 AND；**取值/编码非法会直接报错（退出码 1），不会静默返回空**
 - 不知参数名/可选值先跑 `--facets`（列出品牌、封装、各参数编码与可选值）。注意：部分小分类（如 PM2.5 传感器）立创没有配置参数 facet，此时返回只有 `brands/standards/arranges/total`、无 `params`，脚本解析需容错。
 - `--limit` 上限 30。**`total` 封顶显示 500，且分页约只能取到 1500 条**——大分类务必先用 `--param`/`--brand`/`--minprice` 收窄，输出会带 `capped`/`note` 提示。
+- 默认只返回现货；无现货结果时会提示预定候选，加 `--preorder` 查看预定料（语义同 `search`）。
 - 注意：facet 能力筛选会漏掉「能力达标但未标注」的料（如某 I2S 功放「通道数=-」），关键件需用 `search`/`part` 复核。
 
 ## substitute — 替代料
@@ -66,10 +74,12 @@ lcsc-cli bom [文件|-] [--qty N] [--json]     # 每行 "C编号 [数量]"，省
 ```
 批量查库存、按数量取阶梯价、算整单金额；缺料/缺货行标出。`--qty` 为无数量行的默认数量。
 
-输出同时给「物料清单按需求量估算」与「实际采购金额（按起订量下单）」两个数：
-- 需求量低于立创最小起订量（`minBuyNumber`）时标 `⚠低于起订量(下N)`，采购成本按起订量×阶梯价计算。
+输出同时给「物料清单按需求量估算」与「实际采购金额（按起购量下单）」两个数：
+- 起购量按购买方式取：现货=`splitRatio`（拆零倍数），预定=`convesionRatio`（PC 页真实代采倍数）。
+- 需求量低于起购量时标 `⚠低于起订量(下N)`，采购成本按起购量×阶梯价计算。
+- 无现货的预定料会标 `预定`，其价格需向立创询价、交期较长。
 - 库存低于实际下单量时标 `⚠库存不足`。
-- `--json` 里每行含 `minBuyNumber / splitRatio / orderQty / orderCost / belowMoq / shortage`，顶层含 `orderTotal / belowMoqCount / shortageCount`。
+- `--json` 里每行含 `purchaseType / preorderKind / minOrderQty / minBuyNumber / splitRatio / orderQty / orderCost / belowMoq / shortage`，顶层含 `orderTotal / belowMoqCount / shortageCount`。
 
 ## catalogs — 分类树
 ```bash

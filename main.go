@@ -32,7 +32,8 @@ const usage = `lcsc-cli — 立创商城元器件查询（非官方第三方工�
   --limit N              条数（默认 10，上限 30）
   --page N               页码（默认 1；search/filter 均支持）
   --sort N               0综合 1价格升 2价格降 6销量 8库存降 9库存升
-  --stock                仅显示有库存
+  --stock                仅显示有库存（与默认行为一致，保留兼容）
+  --preorder             包含需预定的料（默认只返回现货可购；现货/预定与真实起购量见输出「购买」列）
 
 筛选参数（filter / search）:
   --catalog <id>         分类 id（用 catalogs 查）
@@ -48,6 +49,12 @@ const usage = `lcsc-cli — 立创商城元器件查询（非官方第三方工�
   --minprice <元> --maxprice <元>   价格区间
   --facets               附带输出可选筛选项（品牌/封装/参数取值）
   --raw                  filter 的 --json 返回原始字段（不统一为精简字段）
+
+购买方式说明:
+  现货可购（purchaseType=in_stock）  立创自有库存，起购量=拆零倍数 minOrderQty（阻容常见 100，芯片 1/5）
+  需预定（purchaseType=preorder）     无现货；preorderKind=sourcing 为委托代采（起购量大，如 1000），
+                                      stocked 为立创周期备货（常 1 起）。预定料价格需询价、交期较长。
+  默认只查现货；无现货结果时会在 stderr 提示预定候选，加 --preorder 查看完整结果。
 
 退出码: 0 成功; 1 用法/参数错误; 2 未查到; 3 接口/网络错误
 `

@@ -161,11 +161,14 @@ func cmdResolve(ctx context.Context, c *Client, query string, f flags) int {
 		return outputResolve(code, rows, f)
 	}
 
-	items, err := c.Search(ctx, query, 1, f.limit, f.sort, f.stock)
+	items, err := c.Search(ctx, query, 1, f.limit, f.sort, !f.preorder)
 	if err != nil {
 		return failErr(err)
 	}
 	if len(items) == 0 {
+		if !f.preorder {
+			promptPreorder(ctx, c, query, f)
+		}
 		return failEmpty()
 	}
 	rows, err := enrichSearch(ctx, c, query, items, f)

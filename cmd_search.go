@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
+
 	"text/tabwriter"
 )
 
 // cmdSearch 关键词/C编号搜索，并补全库存与起价。
+// 默认只返回现货可购的料（立创自备库存）；--preorder 才包含需预定的料。
+// 若默认搜索为空但有符合条件的预定料，会在 stderr 提示并给出候选。
 func cmdSearch(ctx context.Context, c *Client, query string, f flags) int {
 	if query == "" {
 		query = f.keyword
@@ -21,79 +23,118 @@ func cmdSearch(ctx context.Context, c *Client, query string, f flags) int {
 		fmt.Fprintf(os.Stderr, "⚠ --limit 上限为 30（已按 30 处理；更多请用 filter 分页）\n")
 		f.limit = 30
 	}
-	items, err := c.Search(ctx, query, f.page, f.limit, f.sort, f.stock)
-	if err != nil {
-		return failErr(err)
-	}
-	if len(items) == 0 {
-		return failEmpty()
-	}
-	enriched, err := enrichSearch(ctx, c, query, items, f)
-	if err != nil {
-		return failUsage("%v", err)
-	}
-	if len(enriched) == 0 {
-		return failEmpty()
+	rows, code := searchRows(ctx, c, query, f)
+	if code != 0 {
+		return code
 	}
 	if f.json {
-		emitJSON(enriched)
+		emitJSON(rows)
 		return 0
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "C编号\t型号\t品牌\t封装\t库存\t起价")
-	for _, r := range enriched {
+	fmt.Fprintln(tw, "C编号\t型号\t品牌\t封装\t库存\t购买\t起价")
+	for _, r := range rows {
 		stock := "?"
 		if r.HasPrice {
 			stock = itoa64(r.Stock)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Code, r.Model, r.Brand, r.Package, stock, r.PriceText)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Code, r.Model, r.Brand, r.Package, stock, r.PurchaseInfo.Text(), r.PriceText)
 	}
 	tw.Flush()
 	return 0
 }
 
-// searchRow 是 search 子命令对外的统一行（已合并价格库存）。
+// searchRows 执行搜索；默认只查现货，空结果时回退查预定并在 stderr 提示。
+func searchRows(ctx context.Context, c *Client, query string, f flags) ([]searchRow, int) {
+	items, err := c.Search(ctx, query, f.page, f.limit, f.sort, !f.preorder)
+	if err != nil {
+		return nil, failErr(err)
+	}
+	if len(items) == 0 {
+		if !f.preorder {
+			promptPreorder(ctx, c, query, f)
+		}
+		return nil, failEmpty()
+	}
+	enriched, err := enrichSearch(ctx, c, query, items, f)
+	if err != nil {
+		return nil, failUsage("%v", err)
+	}
+	if len(enriched) == 0 {
+		if !f.preorder {
+			promptPreorder(ctx, c, query, f)
+		}
+		return nil, failEmpty()
+	}
+	return enriched, 0
+}
+
+// promptPreorder 在默认（仅现货）搜索无结果时，回退查一次含预定的结果并提示。
+func promptPreorder(ctx context.Context, c *Client, query string, f flags) {
+	pf := f
+	pf.preorder = true
+	pf.limit = 5
+	items, err := c.Search(ctx, query, 1, pf.limit, pf.sort, false)
+	if err != nil || len(items) == 0 {
+		return
+	}
+	rows, err := enrichSearch(ctx, c, query, items, pf)
+	if err != nil || len(rows) == 0 {
+		return
+	}
+	fmt.Fprintln(os.Stderr, "提示: 没有现货料，但有以下需预定的候选：")
+	for _, r := range rows {
+		price := r.PriceText
+		if price == "-" {
+			price = "?"
+		}
+		fmt.Fprintf(os.Stderr, "  %s %s %s 起价¥%s\n", r.Code, r.Model, r.PurchaseInfo.Text(), price)
+	}
+	fmt.Fprintln(os.Stderr, "用 --preorder 查看完整结果；预定料交期与最终价格需向立创询价。")
+}
+
+// searchRow 是 search 子命令对外的统一行（已合并价格库存与购买方式）。
 type searchRow struct {
-	Code          string       `json:"code"`
-	Model         string       `json:"model"`
-	Brand         string       `json:"brand"`
-	Package       string       `json:"package"`
-	CatalogID     int64        `json:"catalogId"`
-	CatalogName   string       `json:"catalogName,omitempty"`
-	Stock         int64        `json:"stock"`
-	StockUnit     string       `json:"stockUnit,omitempty"`
-	StockJS       int64        `json:"stockJs,omitempty"`
-	StockGD       int64        `json:"stockGd,omitempty"`
-	PackageUnit   string       `json:"packageUnit,omitempty"`
-	PackageNumber int64        `json:"packageNumber,omitempty"`
-	MinBuyNumber  int64        `json:"minBuyNumber,omitempty"`
-	Weight        float64      `json:"weight,omitempty"`
-	ProductCycle  string       `json:"productCycle,omitempty"`
-	Coupon        couponView   `json:"coupon"`
-	HasPrice      bool         `json:"hasPrice"`
-	PriceBreaks   []PriceBreak `json:"priceBreaks,omitempty"`
-	PriceText     string       `json:"-"`
+	Code          string `json:"code"`
+	Model         string `json:"model"`
+	Brand         string `json:"brand"`
+	Package       string `json:"package"`
+	CatalogID     int64  `json:"catalogId"`
+	CatalogName   string `json:"catalogName,omitempty"`
+	Stock         int64  `json:"stock"`
+	StockUnit     string `json:"stockUnit,omitempty"`
+	StockJS       int64  `json:"stockJs,omitempty"`
+	StockGD       int64  `json:"stockGd,omitempty"`
+	PackageUnit   string `json:"packageUnit,omitempty"`
+	PackageNumber int64  `json:"packageNumber,omitempty"`
+	PurchaseInfo
+	Weight       float64      `json:"weight,omitempty"`
+	ProductCycle string       `json:"productCycle,omitempty"`
+	Coupon       couponView   `json:"coupon"`
+	HasPrice     bool         `json:"hasPrice"`
+	PriceBreaks  []PriceBreak `json:"priceBreaks,omitempty"`
+	PriceText    string       `json:"-"`
 }
 
 // productRow 是 filter 输出用的统一产品行，字段与 search/part/bom 对齐。
 type productRow struct {
-	Code          string       `json:"code"`
-	Model         string       `json:"model"`
-	Brand         string       `json:"brand"`
-	Package       string       `json:"package"`
-	CatalogID     int64        `json:"catalogId"`
-	CatalogName   string       `json:"catalogName"`
-	Stock         int64        `json:"stock"`
-	StockUnit     string       `json:"stockUnit"`
-	StockJS       int64        `json:"stockJs,omitempty"`
-	StockGD       int64        `json:"stockGd,omitempty"`
-	PackageUnit   string       `json:"packageUnit,omitempty"`
-	PackageNumber int64        `json:"packageNumber,omitempty"`
-	MinBuyNumber  int64        `json:"minBuyNumber,omitempty"`
-	Weight        float64      `json:"weight,omitempty"`
-	ProductCycle  string       `json:"productCycle,omitempty"`
-	Coupon        couponView   `json:"coupon"`
-	PriceBreaks   []PriceBreak `json:"priceBreaks"`
+	Code          string `json:"code"`
+	Model         string `json:"model"`
+	Brand         string `json:"brand"`
+	Package       string `json:"package"`
+	CatalogID     int64  `json:"catalogId"`
+	CatalogName   string `json:"catalogName"`
+	Stock         int64  `json:"stock"`
+	StockUnit     string `json:"stockUnit"`
+	StockJS       int64  `json:"stockJs,omitempty"`
+	StockGD       int64  `json:"stockGd,omitempty"`
+	PackageUnit   string `json:"packageUnit,omitempty"`
+	PackageNumber int64  `json:"packageNumber,omitempty"`
+	PurchaseInfo
+	Weight       float64      `json:"weight,omitempty"`
+	ProductCycle string       `json:"productCycle,omitempty"`
+	Coupon       couponView   `json:"coupon"`
+	PriceBreaks  []PriceBreak `json:"priceBreaks"`
 }
 
 type couponView struct {
@@ -101,13 +142,16 @@ type couponView struct {
 	Threshold float64 `json:"threshold"`
 }
 
+// toProductRow 把 list 接口的 Product 转成统一行；购买方式先按 list 字段算，
+// 无现货需预定的起购量由调用方补全（PC 页 convesionRatio）。
 func toProductRow(p Product) productRow {
 	return productRow{
 		Code: p.Code, Model: p.Model, Brand: p.BrandName, Package: p.Standard,
 		CatalogID: p.CatalogID, CatalogName: p.CatalogName,
 		Stock: p.TotalStock, StockUnit: p.StockUnit, StockJS: p.JsWarehouseStock, StockGD: p.GdWarehouseStock,
-		PackageUnit: p.PackageUnit, PackageNumber: p.PackageNumber, MinBuyNumber: p.MinWholeNumber,
-		Weight: p.ProductWeight, ProductCycle: p.ProductCycle,
+		PackageUnit: p.PackageUnit, PackageNumber: p.PackageNumber,
+		PurchaseInfo: purchaseInfo(p, nil),
+		Weight:       p.ProductWeight, ProductCycle: p.ProductCycle,
 		Coupon:      couponView{Amount: p.CouponAmount, Threshold: p.CouponThreshold},
 		PriceBreaks: p.PriceList,
 	}
@@ -134,27 +178,29 @@ func enrichSearch(ctx context.Context, c *Client, query string, items []SearchPr
 	byCode := map[string]Product{}
 	for cat := range catalogs {
 		prods, _, err := c.List(ctx, ListQuery{Catalog: cat, Keyword: query, Page: 1, PageSize: 30,
-			Sort: f.sort, InStock: f.stock})
+			Sort: f.sort, InStock: !f.preorder})
 		if err == nil {
 			for _, p := range prods {
-				byCode[strings.ToUpper(p.Code)] = p
+				byCode[normalizeCode(p.Code)] = p
 			}
 		}
 	}
 	rows := make([]searchRow, 0, len(items))
 	for _, it := range items {
-		p, ok := byCode[strings.ToUpper(it.Code)]
+		p, ok := byCode[normalizeCode(it.Code)]
 		r := searchRow{Code: it.Code, Model: it.Model, Brand: it.BrandName, Package: it.Standard,
 			CatalogID: it.CatalogID, CatalogName: it.CatalogName, PriceText: "-"}
 		if ok {
 			r.Stock, r.PriceBreaks, r.HasPrice, r.PriceText = p.TotalStock, p.PriceList, true, firstPrice(p.PriceList)
 			r.StockUnit, r.PackageUnit, r.PackageNumber = p.StockUnit, p.PackageUnit, p.PackageNumber
 			r.StockJS, r.StockGD = p.JsWarehouseStock, p.GdWarehouseStock
-			r.MinBuyNumber, r.Weight, r.ProductCycle = p.MinWholeNumber, p.ProductWeight, p.ProductCycle
+			r.PurchaseInfo = purchaseInfo(p, nil)
+			r.Weight, r.ProductCycle = p.ProductWeight, p.ProductCycle
 			r.Coupon = couponView{Amount: p.CouponAmount, Threshold: p.CouponThreshold}
 		}
 		rows = append(rows, r)
 	}
+	fillSearchPreorder(ctx, c, rows, byCode)
 	return rows, nil
 }
 
@@ -166,6 +212,7 @@ func searchWithFilter(ctx context.Context, c *Client, query string, catalogs map
 	}
 	seen := map[string]bool{}
 	rows := make([]searchRow, 0, f.limit)
+	byCode := map[string]Product{}
 	for cat := range catalogs {
 		// 参数编码按分类不同，必须逐个分类解析，不能跨分类合并。
 		var params, pBrands, pStds []string
@@ -182,23 +229,25 @@ func searchWithFilter(ctx context.Context, c *Client, query string, catalogs map
 		brands := append(append([]string{}, f.brands...), pBrands...)
 		stds := append(append([]string{}, f.packages...), pStds...)
 		prods, _, err := c.List(ctx, ListQuery{Catalog: cat, Keyword: query, Page: f.page, PageSize: f.limit,
-			Sort: f.sort, InStock: f.stock, Brands: brands, Standards: stds, Arranges: f.arranges,
+			Sort: f.sort, InStock: !f.preorder, Brands: brands, Standards: stds, Arranges: f.arranges,
 			Params: params, PriceMin: f.minPrice, PriceMax: f.maxPrice})
 		if err != nil {
 			return nil, err
 		}
 		for _, p := range prods {
-			key := strings.ToUpper(p.Code)
+			key := normalizeCode(p.Code)
 			if seen[key] {
 				continue
 			}
 			seen[key] = true
+			byCode[key] = p
 			rows = append(rows, toSearchRow(p))
 		}
 	}
 	if len(rows) > f.limit {
 		rows = rows[:f.limit]
 	}
+	fillSearchPreorder(ctx, c, rows, byCode)
 	return rows, nil
 }
 
@@ -208,8 +257,9 @@ func toSearchRow(p Product) searchRow {
 		Code: p.Code, Model: p.Model, Brand: p.BrandName, Package: p.Standard,
 		CatalogID: p.CatalogID, CatalogName: p.CatalogName,
 		Stock: p.TotalStock, StockUnit: p.StockUnit, StockJS: p.JsWarehouseStock, StockGD: p.GdWarehouseStock,
-		PackageUnit: p.PackageUnit, PackageNumber: p.PackageNumber, MinBuyNumber: p.MinWholeNumber,
-		Weight: p.ProductWeight, ProductCycle: p.ProductCycle,
+		PackageUnit: p.PackageUnit, PackageNumber: p.PackageNumber,
+		PurchaseInfo: purchaseInfo(p, nil),
+		Weight:       p.ProductWeight, ProductCycle: p.ProductCycle,
 		Coupon:   couponView{Amount: p.CouponAmount, Threshold: p.CouponThreshold},
 		HasPrice: true, PriceBreaks: p.PriceList, PriceText: firstPrice(p.PriceList),
 	}
@@ -240,7 +290,7 @@ func cmdFilter(ctx context.Context, c *Client, f flags) int {
 	}
 
 	q := ListQuery{
-		Catalog: f.catalog, Keyword: f.keyword, Page: f.page, PageSize: f.limit, Sort: f.sort, InStock: f.stock,
+		Catalog: f.catalog, Keyword: f.keyword, Page: f.page, PageSize: f.limit, Sort: f.sort, InStock: !f.preorder,
 		Brands:    append(append([]string{}, f.brands...), pBrands...),
 		Standards: append(append([]string{}, f.packages...), pStds...),
 		Arranges:  f.arranges, Params: params,
@@ -261,18 +311,25 @@ func cmdFilter(ctx context.Context, c *Client, f flags) int {
 	}
 
 	if len(prods) == 0 {
+		if !f.preorder {
+			promptFilterPreorder(ctx, c, f)
+		}
 		return failEmpty()
 	}
+
+	rows := make([]productRow, len(prods))
+	byCode := map[string]Product{}
+	for i, p := range prods {
+		rows[i] = toProductRow(p)
+		byCode[normalizeCode(p.Code)] = p
+	}
+	fillProductPreorder(ctx, c, rows, byCode)
 
 	if f.json {
 		out := map[string]interface{}{"total": total, "capped": capped, "hasMore": hasMore}
 		if f.raw {
 			out["products"] = prods // 原始字段（兼容旧输出）
 		} else {
-			rows := make([]productRow, len(prods))
-			for i, p := range prods {
-				rows[i] = toProductRow(p)
-			}
 			out["products"] = rows
 		}
 		if note != "" {
@@ -289,9 +346,36 @@ func cmdFilter(ctx context.Context, c *Client, f flags) int {
 	} else {
 		fmt.Printf("共 %d 条（本页 %d）\n", total, len(prods))
 	}
-	printProductTable(prods, true)
+	printProductTable(rows)
 	if f.facets {
 		printFacets(facets)
 	}
 	return 0
+}
+
+// promptFilterPreorder 在默认（仅现货）筛选为空时，回退查一次含预定的结果并提示。
+func promptFilterPreorder(ctx context.Context, c *Client, f flags) {
+	pf := f
+	pf.preorder = true
+	pf.limit = 5
+	prods, _, err := c.List(ctx, ListQuery{
+		Catalog: pf.catalog, Keyword: pf.keyword, Page: 1, PageSize: pf.limit, Sort: pf.sort, InStock: false,
+		Brands: pf.brands, Standards: pf.packages, Arranges: pf.arranges,
+		PriceMin: pf.minPrice, PriceMax: pf.maxPrice,
+	})
+	if err != nil || len(prods) == 0 {
+		return
+	}
+	rows := make([]productRow, len(prods))
+	byCode := map[string]Product{}
+	for i, p := range prods {
+		rows[i] = toProductRow(p)
+		byCode[normalizeCode(p.Code)] = p
+	}
+	fillProductPreorder(ctx, c, rows, byCode)
+	fmt.Fprintln(os.Stderr, "提示: 没有现货料，但有以下需预定的候选：")
+	for _, r := range rows {
+		fmt.Fprintf(os.Stderr, "  %s %s %s 起价¥%s\n", r.Code, r.Model, r.PurchaseInfo.Text(), firstPrice(r.PriceBreaks))
+	}
+	fmt.Fprintln(os.Stderr, "用 --preorder 查看完整结果；预定料交期与最终价格需向立创询价。")
 }

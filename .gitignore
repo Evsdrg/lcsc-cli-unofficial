@@ -1,5 +1,6 @@
 # 构建产物
 /lcsc-cli
+/lcsc-cli-unofficial
 /lcsc-cli.exe
 /dist/
 *.tmp

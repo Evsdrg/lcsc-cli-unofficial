@@ -60,19 +60,20 @@ func cmdBom(ctx context.Context, c *Client, file string, qtyDefault int, jsonOut
 	}
 
 	type row struct {
-		Code       string       `json:"code"`
-		Model      string       `json:"model"`
-		Brand      string       `json:"brand"`
-		Package    string       `json:"package"`
-		Qty        int          `json:"qty"`
-		Stock      int64        `json:"stock"`
-		MinBuy     int64        `json:"minBuyNumber,omitempty"`
-		Split      int64        `json:"splitRatio,omitempty"` // 拆零递增倍数
-		OrderQty   int          `json:"orderQty"`             // 实际下单量 = max(需求量, 起订量)
-		UnitPrice  float64      `json:"unitPrice"`            // 需求量对应的阶梯单价
-		OrderPrice float64      `json:"orderUnitPrice"`       // 实际下单量对应的阶梯单价
-		LineTotal  float64      `json:"lineTotal"`            // 按需求量的物料成本
-		OrderCost  float64      `json:"orderCost"`            // 按实际下单量的采购成本
+		Code    string `json:"code"`
+		Model   string `json:"model"`
+		Brand   string `json:"brand"`
+		Package string `json:"package"`
+		Qty     int    `json:"qty"`
+		Stock   int64  `json:"stock"`
+		PurchaseInfo
+		MinBuy     int64        `json:"minBuyNumber,omitempty"` // 真实起购量（现货=拆零倍数，预定=代采倍数）
+		Split      int64        `json:"splitRatio,omitempty"`   // 拆零递增倍数（现货）
+		OrderQty   int          `json:"orderQty"`               // 实际下单量 = max(需求量, 起订量)
+		UnitPrice  float64      `json:"unitPrice"`              // 需求量对应的阶梯单价
+		OrderPrice float64      `json:"orderUnitPrice"`         // 实际下单量对应的阶梯单价
+		LineTotal  float64      `json:"lineTotal"`              // 按需求量的物料成本
+		OrderCost  float64      `json:"orderCost"`              // 按实际下单量的采购成本
 		OK         bool         `json:"ok"`
 		Shortage   bool         `json:"shortage,omitempty"`
 		BelowMOQ   bool         `json:"belowMoq,omitempty"`
@@ -86,8 +87,16 @@ func cmdBom(ctx context.Context, c *Client, file string, qtyDefault int, jsonOut
 		r := row{Code: ln.Code, Qty: ln.Qty, OrderQty: ln.Qty}
 		if p, err := resolveProduct(ctx, c, ln.Code); err == nil && p != nil {
 			r.Model, r.Brand, r.Package = p.Model, p.BrandName, p.Standard
-			r.Stock, r.Breaks, r.MinBuy, r.Split = p.TotalStock, p.PriceList, p.MinWholeNumber, p.SplitRatio
-			// 实际下单量 = max(需求量, 起订量)；需求已超过起订量时按需求量下单。
+			r.Stock, r.Breaks, r.Split = p.TotalStock, p.PriceList, p.SplitRatio
+			pi := purchaseInfo(*p, nil)
+			if pi.Type == PurchasePreorder {
+				if pc, err := c.PCPageInfo(ctx, p.ID); err == nil && pc != nil {
+					pi = purchaseInfo(*p, pc)
+				}
+			}
+			r.PurchaseInfo = pi
+			r.MinBuy = pi.MinOrderQty
+			// 实际下单量 = max(需求量, 起购量)；需求已超过起购量时按需求量下单。
 			if r.MinBuy > 0 && int64(ln.Qty) < r.MinBuy {
 				r.BelowMOQ = true
 				r.OrderQty = int(r.MinBuy)
@@ -128,10 +137,10 @@ func cmdBom(ctx context.Context, c *Client, file string, qtyDefault int, jsonOut
 		return 0
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "C编号\t型号\t品牌\t封装\t数量\t起订\t库存\t单价\t需求成本\t采购成本")
+	fmt.Fprintln(tw, "C编号\t型号\t品牌\t封装\t数量\t购买\t起购\t库存\t单价\t需求成本\t采购成本")
 	for _, r := range rows {
 		if !r.OK {
-			fmt.Fprintf(tw, "%s\t-\t-\t-\t%d\t-\t-\t缺货/未找到\t-\t-\n", r.Code, r.Qty)
+			fmt.Fprintf(tw, "%s\t-\t-\t-\t%d\t-\t-\t-\t缺货/未找到\t-\t-\n", r.Code, r.Qty)
 			continue
 		}
 		var marks []string
@@ -146,8 +155,8 @@ func cmdBom(ctx context.Context, c *Client, file string, qtyDefault int, jsonOut
 			mark = "  " + strings.Join(marks, " ")
 		}
 		// 单价列展示「需求数量对应的阶梯价」；「采购成本」列已按实际下单量重算。
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%d\t%d\t¥%.4f\t¥%.2f\t¥%.2f%s\n",
-			r.Code, r.Model, r.Brand, r.Package, r.Qty, r.MinBuy, r.Stock, r.UnitPrice, r.LineTotal, r.OrderCost, mark)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\t%d\t%d\t¥%.4f\t¥%.2f\t¥%.2f%s\n",
+			r.Code, r.Model, r.Brand, r.Package, r.Qty, r.PurchaseInfo.Short(), r.MinBuy, r.Stock, r.UnitPrice, r.LineTotal, r.OrderCost, mark)
 	}
 	tw.Flush()
 	fmt.Printf("\n物料清单按需求量估算: ¥%.2f\n", total)

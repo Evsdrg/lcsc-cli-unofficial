@@ -34,6 +34,7 @@ type flags struct {
 	price    bool
 	leaf     bool
 	raw      bool
+	preorder bool
 }
 
 type flagKind int
@@ -56,11 +57,11 @@ type flagSpec struct {
 
 // flagUsage 声明每个子命令允许的 flag；不在表里的 flag 视为误用并报错（避免静默忽略）。
 var flagUsage = map[string]map[string]bool{
-	"search":     {"json": true, "limit": true, "page": true, "sort": true, "stock": true, "brand": true, "package": true, "arrange": true, "param": true, "minprice": true, "maxprice": true, "keyword": true},
-	"filter":     {"json": true, "limit": true, "page": true, "sort": true, "stock": true, "catalog": true, "keyword": true, "brand": true, "package": true, "arrange": true, "param": true, "minprice": true, "maxprice": true, "facets": true, "raw": true},
+	"search":     {"json": true, "limit": true, "page": true, "sort": true, "stock": true, "preorder": true, "brand": true, "package": true, "arrange": true, "param": true, "minprice": true, "maxprice": true, "keyword": true},
+	"filter":     {"json": true, "limit": true, "page": true, "sort": true, "stock": true, "preorder": true, "catalog": true, "keyword": true, "brand": true, "package": true, "arrange": true, "param": true, "minprice": true, "maxprice": true, "facets": true, "raw": true},
 	"part":       {"json": true},
 	"substitute": {"json": true, "price": true},
-	"resolve":    {"json": true, "limit": true, "sort": true, "stock": true, "all": true},
+	"resolve":    {"json": true, "limit": true, "sort": true, "stock": true, "preorder": true, "all": true},
 	"catalogs":   {"json": true, "match": true, "leaf": true},
 	"bom":        {"json": true, "qty": true},
 	"pdf":        {"json": true, "out": true, "list": true, "type": true},
@@ -103,6 +104,7 @@ var flagSpecs = map[string]flagSpec{
 	"price":    {kindBool, func(f *flags, _ string) { f.price = true }},
 	"leaf":     {kindBool, func(f *flags, _ string) { f.leaf = true }},
 	"raw":      {kindBool, func(f *flags, _ string) { f.raw = true }},
+	"preorder": {kindBool, func(f *flags, _ string) { f.preorder = true }},
 	"limit":    {kindInt, func(f *flags, v string) { f.limit, _ = strconv.Atoi(v) }},
 	"page":     {kindInt, func(f *flags, v string) { f.page, _ = strconv.Atoi(v) }},
 	"sort":     {kindInt, func(f *flags, v string) { f.sort, _ = strconv.Atoi(v) }},
