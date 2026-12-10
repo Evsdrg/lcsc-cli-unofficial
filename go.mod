@@ -1,4 +1,4 @@
-module github.com/Evsdrg/lcsc-cli
+module github.com/Evsdrg/lcsc-cli-unofficial
 
 go 1.27.4
 

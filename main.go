@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const usage = `lcsc-cli — 立创商城元器件查询（只读，非官方接口）
+const usage = `lcsc-cli — 立创商城元器件查询（非官方第三方工具，只读接口）
 
 用法:
   lcsc-cli search <关键词>                 按型号/关键词/C编号搜索（自动带库存与起价）
