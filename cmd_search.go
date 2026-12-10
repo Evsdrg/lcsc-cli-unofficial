@@ -46,8 +46,7 @@ func cmdSearch(ctx context.Context, c *Client, query string, f flags) int {
 		return failEmpty()
 	}
 	if f.json {
-		emitJSON(rows)
-		return 0
+		return emitJSON(rows)
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(tw, "C编号\t型号\t品牌\t封装\t库存\t购买\t起价")

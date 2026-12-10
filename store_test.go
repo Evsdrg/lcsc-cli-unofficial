@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"testing"
 	"time"
 )
@@ -75,6 +76,31 @@ func TestStoreOverwrite(t *testing.T) {
 	}
 	if total, _ := s.Stats(); total != 1 {
 		t.Fatalf("应仍 1 条, got %d", total)
+	}
+}
+
+func TestMemoryCacheBounds(t *testing.T) {
+	s := OpenStore(Config{})
+	body := make([]byte, memoryCacheBytes/2)
+	s.Put("recent", body, time.Hour)
+	s.Put("old", body, time.Hour)
+	s.Get("recent")
+	s.Put("new", body, time.Hour)
+	if _, ok := s.Get("old"); ok || s.memBytes != memoryCacheBytes {
+		t.Fatalf("evicted entry present = %v, bytes = %d", ok, s.memBytes)
+	}
+	s.Put("new", nil, time.Hour)
+	if s.memBytes != len(body) {
+		t.Fatalf("bytes after replacement = %d", s.memBytes)
+	}
+	if err := s.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i <= memoryCacheItems; i++ {
+		s.Put(strconv.Itoa(i), nil, time.Hour)
+	}
+	if _, ok := s.Get("0"); ok || len(s.mem) != memoryCacheItems {
+		t.Fatalf("evicted entry present = %v, items = %d", ok, len(s.mem))
 	}
 }
 

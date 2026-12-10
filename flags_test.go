@@ -88,6 +88,11 @@ func TestParseFlagsInvalidNumbers(t *testing.T) {
 		{"--catalog", "abc"},
 		{"--minprice", "abc"},
 		{"--maxprice", "-1"},
+		{"--minprice", "NaN"},
+		{"--maxprice", "+Inf"},
+		{"--type", "typo"},
+		{"--what", "typo"},
+		{"--json=false"},
 	}
 	for _, c := range cases {
 		if _, _, code := parseFlags(c); code != 1 {

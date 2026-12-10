@@ -6,8 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -69,46 +69,48 @@ func (c *Client) do(ctx context.Context, method, rawurl string, params url.Value
 	return respBody, nil
 }
 
-// doRaw 执行请求，带缓存三态逻辑：
-//   - 新鲜：直接返回缓存；
-//   - 过期 + serve-stale：返回旧数据并在 stderr 提醒；
-//   - 过期 + revalidate：拉新，成功则更新；失败则回退旧数据并提醒。
-func (c *Client) doRaw(ctx context.Context, method, rawurl string, params url.Values, body []byte, extraHeaders map[string]string) ([]byte, int, error) {
-	u := rawurl
+// doRaw executes requests that only require HTTP status validation for caching.
+func (c *Client) doRaw(ctx context.Context, method, rawURL string, params url.Values, body []byte, headers map[string]string) ([]byte, int, error) {
+	return c.request(ctx, method, rawURL, params, body, headers, nil)
+}
+
+// request validates both cached and fetched bodies before they can be returned as successful data.
+func (c *Client) request(ctx context.Context, method, rawURL string, params url.Values, body []byte, headers map[string]string, validate func([]byte) error) ([]byte, int, error) {
+	u := rawURL
 	if len(params) > 0 {
-		u = rawurl + "?" + params.Encode()
+		u += "?" + params.Encode()
 	}
-	isGet := method == http.MethodGet
-	key := ""
-	if isGet && c.store.Enabled() {
+	var key string
+	var stale CacheEntry
+	var haveStale bool
+	if method == http.MethodGet && c.store.Enabled() {
 		key = cacheKey(u)
-		if e, ok := c.store.Get(key); ok {
-			if e.ExpiresAt > time.Now().Unix() {
-				return e.Body, http.StatusOK, nil // 新鲜
+		if entry, ok := c.store.Get(key); ok && (validate == nil || validate(entry.Body) == nil) {
+			if entry.ExpiresAt > time.Now().Unix() {
+				return entry.Body, http.StatusOK, nil
 			}
-			// 已过期
-			if c.store.staleMode == "revalidate" {
-				nb, status, err := c.fetchWithRetry(ctx, method, u, body, extraHeaders)
-				if err == nil && status == http.StatusOK {
-					c.store.Put(key, nb, ttlFor(u, c.store.ttl))
-					return nb, status, nil
-				}
-				c.warnStale(key, e.FetchedAt) // 拉新失败，回退旧数据
-				return e.Body, http.StatusOK, nil
+			if c.store.staleMode != "revalidate" {
+				c.warnStale(key, entry.FetchedAt)
+				return entry.Body, http.StatusOK, nil
 			}
-			c.warnStale(key, e.FetchedAt) // serve-stale
-			return e.Body, http.StatusOK, nil
+			stale, haveStale = entry, true
 		}
 	}
-
-	respBody, status, err := c.fetchWithRetry(ctx, method, u, body, extraHeaders)
-	if err != nil {
-		return nil, status, err
+	data, status, err := c.fetchWithRetry(ctx, method, u, body, headers)
+	if err == nil && status == http.StatusOK && validate != nil {
+		err = validate(data)
 	}
-	if status == http.StatusOK && isGet && c.store.Enabled() && key != "" {
-		c.store.Put(key, respBody, ttlFor(u, c.store.ttl))
+	if err == nil && status == http.StatusOK {
+		if key != "" {
+			c.store.Put(key, data, ttlFor(u, c.store.ttl))
+		}
+		return data, status, nil
 	}
-	return respBody, status, nil
+	if haveStale && ctx.Err() == nil {
+		c.warnStale(key, stale.FetchedAt)
+		return stale.Body, http.StatusOK, nil
+	}
+	return data, status, err
 }
 
 // fetch 实际发出 HTTP 请求（含 UA/Cookie/登录头），并更新 Cookie。
@@ -141,7 +143,7 @@ func (c *Client) fetch(ctx context.Context, method, u string, body []byte, extra
 		return nil, 0, fmt.Errorf("请求失败: %w", err)
 	}
 	defer resp.Body.Close()
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	respBody, err := readResponseBody(resp.Body, 8<<20)
 	if err != nil {
 		return nil, resp.StatusCode, err
 	}
@@ -169,7 +171,7 @@ func (c *Client) fetchWithRetry(ctx context.Context, method, u string, body []by
 			}
 		}
 		b, status, err := c.fetch(ctx, method, u, body, extraHeaders)
-		if err == nil && status < 500 {
+		if errors.Is(err, errBodyTooLarge) || (err == nil && status < 500) {
 			return b, status, nil
 		}
 		lastBody, lastStatus, lastErr = b, status, err
@@ -193,25 +195,28 @@ func (c *Client) warnStale(_ string, fetchedAt int64) {
 	fmt.Fprintf(os.Stderr, "⚠ 数据已过期（缓存于 %s 前），建议拉新数据：lcsc-cli config set stale_mode revalidate 或 lcsc-cli cache clear\n", humanDur(age))
 }
 
-func (c *Client) get(ctx context.Context, rawurl string, params url.Values) ([]byte, error) {
-	return c.do(ctx, http.MethodGet, rawurl, params, nil, nil)
-}
-
-// getJSON 解码到 apiResponse[T] 并校验 code==200。
-func getJSON[T any](ctx context.Context, c *Client, rawurl string, params url.Values) (T, error) {
-	var zero T
-	body, err := c.get(ctx, rawurl, params)
+// getJSON only publishes a decoded result after JSON and business status validation.
+func getJSON[T any](ctx context.Context, c *Client, rawURL string, params url.Values) (T, error) {
+	var result T
+	validate := func(body []byte) error {
+		var response apiResponse[T]
+		if err := json.Unmarshal(body, &response); err != nil {
+			return fmt.Errorf("解析响应失败: %w", err)
+		}
+		if response.Code != 200 {
+			return fmt.Errorf("接口返回 code=%d msg=%q", response.Code, response.Msg)
+		}
+		result = response.Result
+		return nil
+	}
+	body, status, err := c.request(ctx, http.MethodGet, rawURL, params, nil, nil, validate)
 	if err != nil {
-		return zero, err
+		return result, err
 	}
-	var wrap apiResponse[T]
-	if err := json.Unmarshal(body, &wrap); err != nil {
-		return zero, fmt.Errorf("解析响应失败: %w (body: %s)", err, snippet(body))
+	if status != http.StatusOK {
+		return result, fmt.Errorf("HTTP %d: %s", status, snippet(body))
 	}
-	if wrap.Code != 200 {
-		return zero, fmt.Errorf("接口返回 code=%d msg=%q", wrap.Code, wrap.Msg)
-	}
-	return wrap.Result, nil
+	return result, nil
 }
 
 // Search 关键词/C编号搜索。该接口不含可靠价格库存。
@@ -243,6 +248,9 @@ type ListQuery struct {
 	Params    []string // 形如 "ARM Cortex-M3@param_13056"，多个用 $ 连接
 	PriceMin  float64
 	PriceMax  float64
+
+	// WantFacets controls local decoding. It does not change the request or cache key.
+	WantFacets bool
 }
 
 func (q ListQuery) values() url.Values {
@@ -282,7 +290,15 @@ func (c *Client) List(ctx context.Context, q ListQuery) ([]Product, *Facets, err
 	if q.PageSize == 0 {
 		q.PageSize = 30
 	}
-	r, err := getJSON[listResult](ctx, c, hostList+listPath, q.values())
+	params := q.values()
+	if !q.WantFacets {
+		r, err := getJSON[listSummary](ctx, c, hostList+listPath, params)
+		if err != nil {
+			return nil, nil, err
+		}
+		return r.ProductList, &Facets{Total: r.Total}, nil
+	}
+	r, err := getJSON[listResult](ctx, c, hostList+listPath, params)
 	if err != nil {
 		return nil, nil, err
 	}

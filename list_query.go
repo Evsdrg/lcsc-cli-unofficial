@@ -29,11 +29,11 @@ func prepareListQueries(ctx context.Context, c *Client, catalog int64, keyword s
 	q := ListQuery{
 		Catalog: catalog, Keyword: keyword, Page: f.page, PageSize: f.limit,
 		Sort: f.sort, InStock: !f.preorder, Brands: f.brands, Standards: f.packages,
-		Arranges: f.arranges, PriceMin: f.minPrice, PriceMax: f.maxPrice,
+		Arranges: f.arranges, PriceMin: f.minPrice, PriceMax: f.maxPrice, WantFacets: f.facets,
 	}
 	var groups []ParamGroup
 	if len(f.params) > 0 {
-		_, facets, err := c.List(ctx, ListQuery{Catalog: catalog, Page: 1, PageSize: 1})
+		_, facets, err := c.List(ctx, ListQuery{Catalog: catalog, Page: 1, PageSize: 1, WantFacets: true})
 		if err != nil {
 			return nil, err
 		}
@@ -130,6 +130,7 @@ func queryListPage(ctx context.Context, c *Client, queries []ListQuery, page, si
 			}
 			requests++
 			q.Page, q.PageSize = pg, listPageSize
+			q.WantFacets = q.WantFacets && out.facets == nil
 			products, facets, err := c.List(ctx, q)
 			if err != nil {
 				return listPage{}, err

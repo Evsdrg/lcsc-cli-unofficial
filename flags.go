@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"sort"
 	"strconv"
@@ -148,6 +149,9 @@ func parseFlags(args []string) (flags, []string, int) {
 			return f, pos, 1
 		}
 		if spec.kind == kindBool {
+			if hasVal {
+				return f, pos, failUsage("--%s 不接受取值", name)
+			}
 			spec.set(&f, "")
 			continue
 		}
@@ -196,11 +200,22 @@ func validateFlagValue(kind flagKind, name, val string) string {
 		}
 	case kindFloat:
 		f, err := strconv.ParseFloat(val, 64)
-		if err != nil {
-			return fmt.Sprintf("参数 --%s 需要数字，收到 %q", name, val)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return fmt.Sprintf("参数 --%s 需要有限数字，收到 %q", name, val)
 		}
 		if (name == "minprice" || name == "maxprice") && f < 0 {
 			return fmt.Sprintf("参数 --%s 不能为负", name)
+		}
+	case kindString:
+		switch name {
+		case "type":
+			if val != "spec" && val != "cert" && val != "all" {
+				return fmt.Sprintf("--type 需要 spec、cert 或 all，收到 %q", val)
+			}
+		case "what":
+			if val != "symbol" && val != "footprint" && val != "both" {
+				return fmt.Sprintf("--what 需要 symbol、footprint 或 both，收到 %q", val)
+			}
 		}
 	}
 	return ""

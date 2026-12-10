@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,14 +27,14 @@ func resolveRef(ctx context.Context, c *Client, query string) (code, signID stri
 		if h := pickExact(list, code); h != nil {
 			return h.Code, h.ProductSignID, h.ID, nil
 		}
-		return "", "", 0, fmt.Errorf("未找到 %s", code)
+		return "", "", 0, fmt.Errorf("%w: %s", errNotFound, code)
 	}
 	list, e := c.Search(ctx, query, 1, 10, 0, false)
 	if e != nil {
 		return "", "", 0, e
 	}
 	if len(list) == 0 {
-		return "", "", 0, fmt.Errorf("未找到 %q", query)
+		return "", "", 0, fmt.Errorf("%w: %q", errNotFound, query)
 	}
 	// 优先取型号名与查询完全一致的（忽略大小写）；否则提示歧义但仍取首个。
 	pick := list[0]
@@ -59,7 +58,7 @@ func resolveRef(ctx context.Context, c *Client, query string) (code, signID stri
 // PDFFiles 取某料的全部附件（规格书 + 认证/材料声明），带完整下载地址。
 func (c *Client) PDFFiles(ctx context.Context, code string, id int64) ([]PDFFile, error) {
 	// 1) 从 PC 详情页提取 pdfDESProductId（= annexNumber）
-	annex, err := c.pdfDESID(id)
+	annex, err := c.pdfDESID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -130,20 +129,26 @@ func (c *Client) PDFFiles(ctx context.Context, code string, id int64) ([]PDFFile
 }
 
 // pdfDESID 抓 PC 详情页 HTML 并正则提取 pdfDESProductId。
-func (c *Client) pdfDESID(id int64) (string, error) {
-	u := fmt.Sprintf("https://item.szlcsc.com/%d.html", id)
-	req, err := http.NewRequest(http.MethodGet, u, nil)
+func (c *Client) pdfDESID(ctx context.Context, id int64) (string, error) {
+	u := fmt.Sprintf("%s/%d.html", hostItem, id)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36")
-	cl := &http.Client{Timeout: 20 * time.Second}
+	cl := &http.Client{Transport: c.http.Transport, Timeout: 20 * time.Second}
 	resp, err := cl.Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("商品详情页 %d: HTTP %d", id, resp.StatusCode)
+	}
+	body, err := readResponseBody(resp.Body, 4<<20)
+	if err != nil {
+		return "", fmt.Errorf("商品详情页 %d: %w", id, err)
+	}
 	m := rePdfDES.FindSubmatch(body)
 	if m == nil {
 		return "", nil
@@ -152,16 +157,16 @@ func (c *Client) pdfDESID(id int64) (string, error) {
 }
 
 // DownloadFile 下载单个文件到 dir，返回保存路径。
-func (c *Client) DownloadFile(file PDFFile, dir, saveName string) (string, error) {
+func (c *Client) DownloadFile(ctx context.Context, file PDFFile, dir, saveName string) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	req, err := http.NewRequest(http.MethodGet, file.URL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, file.URL, nil)
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("User-Agent", c.UA)
-	cl := &http.Client{Timeout: 120 * time.Second}
+	cl := &http.Client{Transport: c.http.Transport, Timeout: 120 * time.Second}
 	resp, err := cl.Do(req)
 	if err != nil {
 		return "", err
@@ -174,12 +179,7 @@ func (c *Client) DownloadFile(file PDFFile, dir, saveName string) (string, error
 		saveName = sanitizeName(file.Name)
 	}
 	path := filepath.Join(dir, saveName)
-	f, err := os.Create(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	if _, err := io.Copy(f, resp.Body); err != nil {
+	if err := writeArtifact(path, resp.Body); err != nil {
 		return "", err
 	}
 	return path, nil
@@ -217,14 +217,15 @@ func cmdPDF(ctx context.Context, c *Client, query string, f flags) int {
 			})
 		}
 		// 新版商品的 detail.pdfUrl 可能为空，回退到附件接口的 fileList。
-		if len(files) == 0 {
+		if len(files) == 0 && ptype == "spec" {
 			all, err := c.PDFFiles(ctx, code, id)
-			if err == nil {
-				for _, pf := range all {
-					if pf.Category == "spec" {
-						files = append(files, pf)
-						break
-					}
+			if err != nil {
+				return failErr(fmt.Errorf("查询 %s 规格书: %w", code, err))
+			}
+			for _, pf := range all {
+				if pf.Category == "spec" {
+					files = append(files, pf)
+					break
 				}
 			}
 		}
@@ -245,8 +246,7 @@ func cmdPDF(ctx context.Context, c *Client, query string, f flags) int {
 	}
 
 	if f.json && (f.list || f.out == "") {
-		emitJSON(map[string]interface{}{"code": code, "files": files})
-		return 0
+		return emitJSON(map[string]interface{}{"code": code, "files": files})
 	}
 
 	if f.list {
@@ -260,19 +260,30 @@ func cmdPDF(ctx context.Context, c *Client, query string, f flags) int {
 	if dir == "" {
 		dir = "."
 	}
-	fmt.Printf("%s 附件 %d 个，下载到 %s\n", code, len(files), dir)
-	okCount := 0
+	if !f.json {
+		fmt.Printf("%s 附件 %d 个，下载到 %s\n", code, len(files), dir)
+	}
+	paths := make([]string, 0, len(files))
+	failed := make([]string, 0)
 	for _, pf := range files {
-		path, err := c.DownloadFile(pf, dir, "")
+		path, err := c.DownloadFile(ctx, pf, dir, "")
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "  ✗ %s: %v\n", pf.Name, err)
+			fmt.Fprintf(os.Stderr, "下载 %s: %v\n", pf.Name, err)
+			failed = append(failed, pf.Name)
 			continue
 		}
-		okCount++
-		fmt.Printf("  ✓ %s\n", path)
+		paths = append(paths, path)
+		if !f.json {
+			fmt.Printf("  ✓ %s\n", path)
+		}
 	}
-	if okCount == 0 {
-		return failErr(fmt.Errorf("全部下载失败"))
+	if f.json {
+		if outputStatus := emitJSON(map[string]any{"code": code, "files": files, "written": paths, "failed": failed}); outputStatus != 0 {
+			return outputStatus
+		}
+	}
+	if len(failed) > 0 {
+		return failErr(fmt.Errorf("%d/%d 个附件下载失败", len(failed), len(files)))
 	}
 	return 0
 }

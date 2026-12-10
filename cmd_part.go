@@ -47,8 +47,7 @@ func cmdPart(ctx context.Context, c *Client, query string, f flags) int {
 		fmt.Fprintf(os.Stderr, "提示: 立创未提供该料参数，建议 lcsc-cli pdf %s --out . 下载手册核实\n", code)
 	}
 	if f.json {
-		emitJSON(out)
-		return 0
+		return emitJSON(out)
 	}
 	printDetail(out)
 	return 0
@@ -138,8 +137,7 @@ func cmdSubstitute(ctx context.Context, c *Client, query string, f flags) int {
 	}
 
 	if f.json {
-		emitJSON(map[string]interface{}{"code": code, "originalPrice": origPrice, "substitutes": rows})
-		return 0
+		return emitJSON(map[string]interface{}{"code": code, "originalPrice": origPrice, "substitutes": rows})
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 	if f.price {

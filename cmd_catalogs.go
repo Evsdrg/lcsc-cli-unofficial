@@ -89,8 +89,7 @@ func cmdCatalogs(ctx context.Context, c *Client, f flags) int {
 			fmt.Fprintf(os.Stderr, "未找到匹配 %q 的分类（试试其他关键词或 catalogs --match 子串）\n", f.match)
 			return 2
 		}
-		emitJSON(out)
-		return 0
+		return emitJSON(out)
 	}
 
 	var print func(nodes []CatalogNode, path []string, depth int)
@@ -197,10 +196,9 @@ func outputResolve(query string, rows []searchRow, f flags, exact bool) int {
 		return failEmpty()
 	}
 	if f.json {
-		emitJSON(map[string]interface{}{
+		return emitJSON(map[string]interface{}{
 			"query": query, "count": len(rows), "exactMatch": exact, "candidates": rows,
 		})
-		return 0
 	}
 	if !exact {
 		fmt.Printf("%s：%d 个候选 C 号（模糊匹配，无完全同名型号）\n", query, len(rows))

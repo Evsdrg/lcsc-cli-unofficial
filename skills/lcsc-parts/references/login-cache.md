@@ -18,7 +18,9 @@ Cookie 存 `~/.config/lcsc-cli/cookies.json`(0600)，`logout` 清除。
 价格/库存默认缓存 24h（`ttl_hours`），详情 24h，分类树 7d；存本地 SQLite `~/.config/lcsc-cli/cache.db`。**过期不删、归档保留**，按 `stale_mode`：
 
 - `serve-stale`（默认）：过期仍返回旧数据，并在 stderr 提示「数据已过期，建议拉新」（不影响 `--json` 的 stdout）。
-- `revalidate`：过期即拉新，失败回退旧数据并提示。
+- `revalidate` 会在过期时拉新，失败时回退到通过校验的旧数据并提示。
+
+关闭 SQLite 归档或数据库初始化失败时，CLI 使用进程内缓存。响应正文最多保留 16 MiB、512 条，超限时淘汰最久未使用的项。
 
 ```bash
 lcsc-cli config show

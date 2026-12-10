@@ -99,6 +99,7 @@ func cmdBom(ctx context.Context, c *Client, file string, qtyDefault int, jsonOut
 		LineTotal  float64      `json:"lineTotal"`              // 按需求量的物料成本
 		OrderCost  float64      `json:"orderCost"`              // 按实际下单量的采购成本
 		OK         bool         `json:"ok"`
+		Issue      string       `json:"issue,omitempty"`
 		Shortage   bool         `json:"shortage,omitempty"`
 		BelowMOQ   bool         `json:"belowMoq,omitempty"`
 		Breaks     []PriceBreak `json:"priceBreaks,omitempty"`
@@ -106,11 +107,19 @@ func cmdBom(ctx context.Context, c *Client, file string, qtyDefault int, jsonOut
 	rows := make([]row, len(lines))
 	products := lookupBomProducts(ctx, c, lines)
 	var total, orderTotal float64
-	var shortage, belowMOQ int
+	var shortage, belowMOQ, missing, noPrice, failed int
 	for i, ln := range lines {
 		r := row{Code: ln.Code, Qty: ln.Qty, OrderQty: ln.Qty}
 		lookup := products[ln.Code]
-		if p := lookup.product; p != nil {
+		switch {
+		case lookup.err != nil:
+			r.Issue = "lookup_failed"
+			failed++
+		case lookup.product == nil:
+			r.Issue = "not_found"
+			missing++
+		default:
+			p := lookup.product
 			r.Model, r.Brand, r.Package = p.Model, p.BrandName, p.Standard
 			r.Stock, r.Breaks, r.Split = p.TotalStock, p.PriceList, p.SplitRatio
 			r.PurchaseInfo = lookup.purchase
@@ -123,8 +132,12 @@ func cmdBom(ctx context.Context, c *Client, file string, qtyDefault int, jsonOut
 			}
 			r.LineTotal = r.UnitPrice * float64(ln.Qty)
 			r.OrderCost = r.OrderPrice * float64(r.OrderQty)
-			r.OK = r.UnitPrice > 0
-			r.Shortage = r.OK && r.Stock < int64(r.OrderQty)
+			r.OK = r.UnitPrice > 0 && r.OrderPrice > 0
+			if !r.OK {
+				r.Issue = "no_price"
+				noPrice++
+			}
+			r.Shortage = r.Stock < int64(r.OrderQty)
 		}
 		rows[i] = r
 		total += r.LineTotal
@@ -136,8 +149,18 @@ func cmdBom(ctx context.Context, c *Client, file string, qtyDefault int, jsonOut
 			belowMOQ++
 		}
 	}
+	status := 0
+	if failed > 0 {
+		status = 3
+	} else if missing+noPrice > 0 {
+		status = 2
+	}
+	complete := status == 0 && len(skipped) == 0
+	if !complete {
+		fmt.Fprintf(os.Stderr, "BOM 合计不完整（未找到 %d 行、无报价 %d 行、查询失败 %d 行、跳过 %d 行）\n", missing, noPrice, failed, len(skipped))
+	}
 	if jsonOut {
-		out := map[string]interface{}{"items": rows, "total": total, "orderTotal": orderTotal}
+		out := map[string]any{"items": rows, "total": total, "orderTotal": orderTotal, "complete": complete}
 		if len(skipped) > 0 {
 			out["skippedCount"] = len(skipped)
 		}
@@ -147,14 +170,17 @@ func cmdBom(ctx context.Context, c *Client, file string, qtyDefault int, jsonOut
 		if belowMOQ > 0 {
 			out["belowMoqCount"] = belowMOQ
 		}
-		emitJSON(out)
-		return 0
+		if code := emitJSON(out); code != 0 {
+			return code
+		}
+		return status
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(tw, "C编号\t型号\t品牌\t封装\t数量\t购买\t起购\t库存\t单价\t需求成本\t采购成本")
 	for _, r := range rows {
 		if !r.OK {
-			fmt.Fprintf(tw, "%s\t-\t-\t-\t%d\t-\t-\t-\t缺货/未找到\t-\t-\n", r.Code, r.Qty)
+			labels := map[string]string{"not_found": "未找到", "no_price": "无报价", "lookup_failed": "查询失败"}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t-\t-\t-\t%s\t-\t-\n", r.Code, r.Model, r.Brand, r.Package, r.Qty, labels[r.Issue])
 			continue
 		}
 		var marks []string
@@ -183,12 +209,13 @@ func cmdBom(ctx context.Context, c *Client, file string, qtyDefault int, jsonOut
 	if belowMOQ > 0 {
 		fmt.Printf("⚠ %d 行需求数量低于最小起订量（请按「采购成本」列备货/报价）\n", belowMOQ)
 	}
-	return 0
+	return status
 }
 
 type bomProduct struct {
 	product  *Product
 	purchase PurchaseInfo
+	err      error
 }
 
 // lookupBomProducts 每个 C 编号只查一次，数量和报价仍由原始行各自计算。
@@ -204,11 +231,15 @@ func lookupBomProducts(ctx context.Context, c *Client, lines []bomLine) map[stri
 	results := make([]bomProduct, len(codes))
 	parallelFor(ctx, len(codes), batchConcurrency, func(i int) {
 		p, err := resolveProduct(ctx, c, codes[i])
+		results[i].err = err
 		if err == nil && p != nil {
 			results[i] = bomProduct{product: p, purchase: c.lookupPurchaseInfo(ctx, *p)}
 		}
 	})
 	for i, code := range codes {
+		if results[i].err != nil {
+			fmt.Fprintf(os.Stderr, "查询 %s: %v\n", code, results[i].err)
+		}
 		products[code] = results[i]
 	}
 	return products

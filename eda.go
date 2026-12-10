@@ -1,10 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -61,13 +61,22 @@ func (c *Client) FetchEDA(ctx context.Context, code string) (*EDAData, error) {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36")
-	cl := &http.Client{Timeout: 25 * time.Second}
+	cl := &http.Client{Transport: c.http.Transport, Timeout: 25 * time.Second}
 	resp, err := cl.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("请求 EasyEDA 失败: %w", err)
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("EasyEDA %s: %w", code, errNotFound)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("EasyEDA: HTTP %d", resp.StatusCode)
+	}
+	body, err := readResponseBody(resp.Body, 16<<20)
+	if err != nil {
+		return nil, fmt.Errorf("EasyEDA: %w", err)
+	}
 	var raw easyedaRaw
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return nil, fmt.Errorf("解析 EasyEDA 响应失败: %w", err)
@@ -77,7 +86,7 @@ func (c *Client) FetchEDA(ctx context.Context, code string) (*EDAData, error) {
 		if msg == "" {
 			msg = fmt.Sprintf("code=%d", raw.Code)
 		}
-		return nil, fmt.Errorf("EasyEDA 未收录该料: %s", msg)
+		return nil, fmt.Errorf("EasyEDA 接口返回 code=%d msg=%q", raw.Code, msg)
 	}
 	d := &EDAData{
 		Code: code, Title: raw.Result.Title, Thumb: raw.Result.Thumb,
@@ -98,22 +107,17 @@ func extract3DModel(raw json.RawMessage) string {
 	if len(raw) == 0 {
 		return ""
 	}
-	var m map[string]interface{}
-	if json.Unmarshal(raw, &m) != nil {
+	var footprint struct {
+		Head struct {
+			Params struct {
+				Model string `json:"3DModel"`
+			} `json:"c_para"`
+		} `json:"head"`
+	}
+	if json.Unmarshal(raw, &footprint) != nil {
 		return ""
 	}
-	head, _ := m["head"].(map[string]interface{})
-	if head == nil {
-		return ""
-	}
-	para, _ := head["c_para"].(map[string]interface{})
-	if para == nil {
-		return ""
-	}
-	if v, ok := para["3DModel"].(string); ok {
-		return v
-	}
-	return ""
+	return footprint.Head.Params.Model
 }
 
 // cmdEDA 处理 eda 子命令：导出符号/封装 JSON。
@@ -150,8 +154,7 @@ func cmdEDA(ctx context.Context, c *Client, query string, f flags) int {
 		if what == "footprint" || what == "both" {
 			out["footprint"] = d.Footprint
 		}
-		emitJSON(out)
-		return 0
+		return emitJSON(out)
 	}
 
 	dir := f.out
@@ -162,31 +165,43 @@ func cmdEDA(ctx context.Context, c *Client, query string, f flags) int {
 		return failErr(err)
 	}
 	fmt.Printf("%s  %s\n  封装: %s   3D: %s\n", d.Code, d.Title, d.Package, d.Model3D)
-	var written []string
-	if what == "symbol" || what == "both" {
-		if len(d.Symbol) > 0 {
-			p := filepath.Join(dir, d.Code+"_symbol.json")
-			_ = os.WriteFile(p, d.Symbol, 0o644)
-			written = append(written, p)
-		}
-	}
-	if what == "footprint" || what == "both" {
-		if len(d.Footprint) > 0 {
-			p := filepath.Join(dir, d.Code+"_footprint.json")
-			_ = os.WriteFile(p, d.Footprint, 0o644)
-			written = append(written, p)
-		}
-	}
-	meta, _ := json.MarshalIndent(map[string]interface{}{
+	return exportEDA(d, what, dir)
+}
+
+func exportEDA(d *EDAData, what, dir string) int {
+	meta, err := json.MarshalIndent(map[string]any{
 		"code": d.Code, "title": d.Title, "package": d.Package, "model3d": d.Model3D,
 		"thumb": d.Thumb, "szlcsc": d.Szlcsc,
 	}, "", "  ")
-	mp := filepath.Join(dir, d.Code+"_meta.json")
-	_ = os.WriteFile(mp, meta, 0o644)
-	written = append(written, mp)
-	for _, p := range written {
-		fi, _ := os.Stat(p)
-		fmt.Printf("  ✓ %s (%d bytes)\n", p, fi.Size())
+	if err != nil {
+		return failErr(fmt.Errorf("编码 EDA 元信息: %w", err))
 	}
-	return 0
+	files := []struct {
+		kind string
+		data []byte
+	}{
+		{"symbol", d.Symbol},
+		{"footprint", d.Footprint},
+		{"meta", meta},
+	}
+	status := 0
+	for _, file := range files {
+		if file.kind != "meta" && what != "both" && what != file.kind {
+			continue
+		}
+		if len(file.data) == 0 || bytes.Equal(file.data, []byte("null")) {
+			fmt.Fprintf(os.Stderr, "%s 缺少 %s 数据\n", d.Code, file.kind)
+			if status == 0 {
+				status = 2
+			}
+			continue
+		}
+		path := filepath.Join(dir, d.Code+"_"+file.kind+".json")
+		if err := writeArtifact(path, bytes.NewReader(file.data)); err != nil {
+			status = failErr(err)
+			continue
+		}
+		fmt.Printf("  ✓ %s (%d bytes)\n", path, len(file.data))
+	}
+	return status
 }

@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -10,14 +12,27 @@ import (
 )
 
 // emitJSON 以缩进 JSON 打印到 stdout。
-func emitJSON(v interface{}) {
-	b, _ := json.MarshalIndent(v, "", "  ")
-	fmt.Println(string(b))
+func emitJSON(v any) int {
+	if err := writeJSON(os.Stdout, v); err != nil {
+		return failErr(fmt.Errorf("输出 JSON: %w", err))
+	}
+	return 0
 }
+
+func writeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+var errNotFound = errors.New("未查到结果")
 
 // failErr 打印错误到 stderr，返回退出码 3。
 func failErr(err error) int {
 	fmt.Fprintf(os.Stderr, "错误: %v\n", err)
+	if errors.Is(err, errNotFound) {
+		return 2
+	}
 	return 3
 }
 

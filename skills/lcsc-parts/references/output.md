@@ -10,7 +10,9 @@
 - `filter` → `{total, capped, hasMore, products[], note?, facets?}`（`capped`=总数封顶 500，`note` 提示分页上限）；`products[]` 与 search/part 对齐：`code, model, brand, package, catalogId, catalogName, stock, stockUnit, stockJs, stockGd, packageUnit, packageNumber, purchaseType, minOrderQty, preorderKind?, groupMinBuyNumber?, groupPrice?, weight, productCycle, coupon{}, priceBreaks[]`。加 `--raw` 则返回立创原始字段（`brandName / totalStockNumber / priceList` …）
 - `bom` → `{items[], total, orderTotal}`，items 元素 `{code, model, brand, package, qty, stock, purchaseType, minOrderQty, preorderKind?, minBuyNumber?, splitRatio?, orderQty, unitPrice, orderUnitPrice, lineTotal, orderCost, ok, shortage?, belowMoq?, priceBreaks[]}`（`unitPrice`=需求量对应阶梯价，`orderUnitPrice`=实际下单量对应阶梯价）；`total`=按需求量估算，`orderTotal`=按起订量的实际采购额；有对应行时顶层多 `shortageCount` / `belowMoqCount`
 
-> 分片筛选的 `total`、`capped` 和 `facets` 仅描述首个分片，`hasMore` 表示还有或可能还有候选。BOM 跳过无效输入行时，顶层额外返回 `skippedCount`。
+> 分片筛选的 `total`、`capped` 和 `facets` 仅描述首个分片，`hasMore` 表示还有或可能还有候选。
+
+BOM 的 `complete` 表示每个输入行均已纳入合计。行级 `issue` 可为 `not_found`、`no_price` 或 `lookup_failed`。跳过无效输入行时，顶层返回 `skippedCount`。PDF 下载结果额外包含已写入路径 `written[]` 和失败文件名 `failed[]`。
 
 > 注：`search / part / bom / filter / resolve` 统一使用精简字段（`brand / stock / priceBreaks`）；仅 `substitute` 保留专有字段（`productModel / encapStandard / simScore / subLabel`）。`catalogs --match` 支持口语别名（TFT/GPS/功放/麦克风/WiFi/mcu 等），`--leaf` 仅列可用叶子。
 

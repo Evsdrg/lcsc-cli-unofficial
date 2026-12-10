@@ -137,6 +137,11 @@ type searchResult struct {
 	ProductList []SearchProduct `json:"productList"`
 }
 
+type listSummary struct {
+	ProductList []Product `json:"productList"`
+	Total       int       `json:"total"`
+}
+
 type listResult struct {
 	ProductList []Product    `json:"productList"`
 	Total       int          `json:"total"`

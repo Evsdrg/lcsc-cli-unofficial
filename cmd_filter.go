@@ -46,8 +46,7 @@ func cmdFilter(ctx context.Context, c *Client, f flags) int {
 		if f.facets {
 			out["facets"] = page.facets
 		}
-		emitJSON(out)
-		return 0
+		return emitJSON(out)
 	}
 	switch {
 	case len(queries) > 1:
@@ -70,6 +69,7 @@ func promptListPreorder(ctx context.Context, c *Client, queries []ListQuery) {
 	seen := make(map[string]bool)
 	for _, q := range queries {
 		q.InStock, q.Page, q.PageSize = false, 1, listPageSize
+		q.WantFacets = false
 		products, _, err := c.List(ctx, q)
 		if err != nil {
 			continue

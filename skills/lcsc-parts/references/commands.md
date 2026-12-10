@@ -63,14 +63,14 @@ lcsc-cli substitute <C编号> [--price] [--json]
 lcsc-cli pdf <C编号|型号> [--type spec|cert|all] [--out 目录] [--list] [--json]
 ```
 - `--type spec`（默认）规格书；`cert` 认证（ROHS/REACH/材料声明）；`all` 全部。
-- `--list` 只列文件+URL；`--out` 指定目录；`--json` 只输出清单不下载。
+- `--list` 只列文件和链接。`--json` 单独使用时输出清单，和 `--out` 一起使用时下载并返回 `written` 与 `failed`。任一附件下载失败时返回 `3`，已成功的附件仍会保留。
 - 部分商品立创侧无附件，只有原厂官网直链（`pdfLink`，如 ti.com），会以 `external: true` 标出；此时下载依赖原厂站点可用性。
 
 ## eda — EasyEDA 符号/封装导出（落盘）
 ```bash
 lcsc-cli eda <C编号|型号> [--what symbol|footprint|both] [--out 目录] [--json]
 ```
-导出原理图符号与封装 JSON 到 `--out`；`--json` 只输出不落盘。附 3D 模型名与元信息（无现成 `.step`）。
+导出原理图符号与封装 JSON 到 `--out` 指定的目录。`--json` 将结果写到 stdout。写文件失败时返回 `3`，已成功的文件仍会保留。输出包含 3D 模型名和元信息。
 
 ## bom — BOM 批量核算
 ```bash
@@ -96,6 +96,6 @@ lcsc-cli catalogs [--match 名称] [--leaf] [--json]
 
 - **参数作用域**：每个子命令只接受自己的参数，用错（如 `part --catalog`）会明确报错，不再静默忽略。
 - **数值校验**：`--limit/--page/--qty/--catalog/--minprice/--maxprice` 非法值报错退出码 1，不会静默变 0。
-- **退出码**：成功 0；参数/用法错误 1；未查到 2；接口/网络错误 3。`catalogs` 无匹配也返回 2。
+- 退出码 `0` 表示成功，`1` 表示参数或用法错误，`2` 表示未找到所需结果，`3` 表示请求、解析或 I/O 失败。BOM 出现未找到或无报价的行时返回 `2`，查询失败时返回 `3`，两种情况均输出已取得的结果。
 - **resolve 的 `exactMatch`**：`--json` 输出含 `exactMatch` 布尔值；`false` 表示没有型号完全同名的料，`candidates` 是模糊匹配结果（仍 exit 0，需自行判断是否可用）。
 - **--limit**：上限 30（search/filter 均生效并提示）；BOM 为并发查询，库存不足的行会标注。
