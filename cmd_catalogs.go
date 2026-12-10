@@ -158,7 +158,7 @@ func cmdResolve(ctx context.Context, c *Client, query string, f flags) int {
 		if err != nil {
 			return failErr(err)
 		}
-		return outputResolve(code, rows, f)
+		return outputResolve(code, rows, f, true)
 	}
 
 	items, err := c.Search(ctx, query, 1, f.limit, f.sort, !f.preorder)
@@ -178,6 +178,13 @@ func cmdResolve(ctx context.Context, c *Client, query string, f flags) int {
 
 	// 默认只保留与查询型号完全一致的（消歧）；--all 保留全部模糊匹配
 	var matched []searchRow
+	exact := false
+	for _, r := range rows {
+		if strings.EqualFold(strings.TrimSpace(r.Model), strings.TrimSpace(query)) {
+			exact = true
+			break
+		}
+	}
 	for _, r := range rows {
 		if f.all || strings.EqualFold(strings.TrimSpace(r.Model), strings.TrimSpace(query)) {
 			matched = append(matched, r)
@@ -186,20 +193,27 @@ func cmdResolve(ctx context.Context, c *Client, query string, f flags) int {
 	if len(matched) == 0 {
 		fmt.Fprintf(os.Stderr, "提示: 没有型号精确等于 %q 的料，显示模糊匹配结果（共 %d 条）\n", query, len(rows))
 		matched = rows
+		exact = false
 	}
 	sortByStockDesc(matched)
-	return outputResolve(query, matched, f)
+	return outputResolve(query, matched, f, exact)
 }
 
-func outputResolve(query string, rows []searchRow, f flags) int {
+func outputResolve(query string, rows []searchRow, f flags, exact bool) int {
 	if len(rows) == 0 {
 		return failEmpty()
 	}
 	if f.json {
-		emitJSON(map[string]interface{}{"query": query, "count": len(rows), "candidates": rows})
+		emitJSON(map[string]interface{}{
+			"query": query, "count": len(rows), "exactMatch": exact, "candidates": rows,
+		})
 		return 0
 	}
-	fmt.Printf("%s：%d 个候选 C 号\n", query, len(rows))
+	if !exact {
+		fmt.Printf("%s：%d 个候选 C 号（模糊匹配，无完全同名型号）\n", query, len(rows))
+	} else {
+		fmt.Printf("%s：%d 个候选 C 号\n", query, len(rows))
+	}
 	printSearchRows(rows)
 	return 0
 }

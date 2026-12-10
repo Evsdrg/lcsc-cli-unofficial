@@ -23,6 +23,7 @@ allowed-tools: Bash(lcsc-cli:*)
 | 详情（参数/阶梯价/库存/交期/手册链接） | `lcsc-cli part C8734 --json` |
 | 型号对应哪些 C 号 | `lcsc-cli resolve <型号> --all --json` |
 | 按分类 + 参数选型 | `lcsc-cli filter --catalog <id> --param "名=值" --facets --json` |
+| 按封装精确筛选 | `lcsc-cli filter --catalog 544 --package "SMD,4x4mm"`（封装名含逗号，不要拆开） |
 | 替代料并比价 | `lcsc-cli substitute C8734 --price --json` |
 | 下载数据手册 / 认证 | `lcsc-cli pdf C8734 --type all --out ./docs` |
 | 导出 EasyEDA 符号/封装 | `lcsc-cli eda C8734 --out ./eda` |

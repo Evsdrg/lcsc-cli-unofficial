@@ -21,3 +21,12 @@ func boolStr(b bool) string {
 	}
 	return "false"
 }
+
+// clipText 截断文本到 n 个字符（按 rune），超出部分以 ... 结尾。
+func clipText(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "..."
+}

@@ -118,9 +118,11 @@ var flagSpecs = map[string]flagSpec{
 	"out":      {kindString, func(f *flags, v string) { f.out = v }},
 	"what":     {kindString, func(f *flags, v string) { f.what = v }},
 	"brand":    {kindCSV, func(f *flags, v string) { f.brands = append(f.brands, splitCSV(v)...) }},
-	"package":  {kindCSV, func(f *flags, v string) { f.packages = append(f.packages, splitCSV(v)...) }},
-	"arrange":  {kindCSV, func(f *flags, v string) { f.arranges = append(f.arranges, splitCSV(v)...) }},
-	"param":    {kindAppend, func(f *flags, v string) { f.params = append(f.params, v) }},
+	// --package 不能按逗号拆分：立创 94% 的封装名本身含逗号（如 SMD,4x4mm）。
+	// 多封装用重复 --package；需要逗号分隔多值请用 --param "封装=..."（会先整体匹配再回退拆分）。
+	"package": {kindAppend, func(f *flags, v string) { f.packages = append(f.packages, strings.TrimSpace(v)) }},
+	"arrange": {kindCSV, func(f *flags, v string) { f.arranges = append(f.arranges, splitCSV(v)...) }},
+	"param":   {kindAppend, func(f *flags, v string) { f.params = append(f.params, v) }},
 }
 
 // parseFlags 解析参数，返回填充好的 flags、位置参数、以及出错时的退出码（0 表示正常）。

@@ -12,6 +12,43 @@ import (
 	"text/tabwriter"
 )
 
+// bomLine 是从 BOM 输入解析出的一行有效需求。
+type bomLine struct {
+	Code string
+	Qty  int
+}
+
+// parseBomReader 解析 BOM 文本。返回有效行与无法识别的行（含行号，供告警）。
+// 首列必须是 C 编号；空行与 # 注释跳过。
+func parseBomReader(sc *bufio.Scanner, qtyDefault int) (lines []bomLine, skipped []string) {
+	re := regexp.MustCompile(`^([Cc][0-9]+)`)
+	lineNo := 0
+	for sc.Scan() {
+		lineNo++
+		s := strings.TrimSpace(sc.Text())
+		if s == "" || strings.HasPrefix(s, "#") {
+			continue
+		}
+		fields := strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == '\t' || r == ' ' || r == ';' })
+		if len(fields) == 0 {
+			continue
+		}
+		m := re.FindStringSubmatch(fields[0])
+		if m == nil {
+			skipped = append(skipped, fmt.Sprintf("第 %d 行: %s", lineNo, clipText(s, 60)))
+			continue
+		}
+		q := qtyDefault
+		if len(fields) > 1 {
+			if v, err := strconv.Atoi(fields[1]); err == nil && v > 0 {
+				q = v
+			}
+		}
+		lines = append(lines, bomLine{Code: strings.ToUpper(m[1]), Qty: q})
+	}
+	return lines, skipped
+}
+
 // cmdBom 批量查询一份 BOM（C 编号列表），输出库存、单价与整单金额。
 // 输入可来自文件或 stdin（每行 "C8734" 或 "C8734 100" / "C8734,100"）。
 func cmdBom(ctx context.Context, c *Client, file string, qtyDefault int, jsonOut bool) int {
@@ -27,36 +64,22 @@ func cmdBom(ctx context.Context, c *Client, file string, qtyDefault int, jsonOut
 		sc = bufio.NewScanner(f)
 	}
 
-	type line struct {
-		Code string
-		Qty  int
-	}
-	var lines []line
-	re := regexp.MustCompile(`^([Cc][0-9]+)`)
-	for sc.Scan() {
-		s := strings.TrimSpace(sc.Text())
-		if s == "" || strings.HasPrefix(s, "#") {
-			continue
-		}
-		fields := strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == '\t' || r == ' ' || r == ';' })
-		if len(fields) == 0 {
-			continue
-		}
-		m := re.FindStringSubmatch(fields[0])
-		if m == nil {
-			continue
-		}
-		q := qtyDefault
-		if len(fields) > 1 {
-			if v, err := strconv.Atoi(fields[1]); err == nil && v > 0 {
-				q = v
-			}
-		}
-		lines = append(lines, line{Code: strings.ToUpper(m[1]), Qty: q})
-	}
+	lines, skipped := parseBomReader(sc, qtyDefault)
 	if len(lines) == 0 {
 		fmt.Fprintln(os.Stderr, "未从输入解析到任何 C 编号")
+		if len(skipped) > 0 {
+			fmt.Fprintf(os.Stderr, "以下 %d 行无法识别（BOM 首列需为 C 编号，型号请先用 resolve 转 C 号）:\n", len(skipped))
+			for _, s := range skipped {
+				fmt.Fprintln(os.Stderr, "  "+s)
+			}
+		}
 		return 1
+	}
+	if len(skipped) > 0 {
+		fmt.Fprintf(os.Stderr, "⚠ 跳过 %d 行无法识别的输入（BOM 首列需为 C 编号，型号请先用 resolve 转 C 号）:\n", len(skipped))
+		for _, s := range skipped {
+			fmt.Fprintln(os.Stderr, "  "+s)
+		}
 	}
 
 	type row struct {

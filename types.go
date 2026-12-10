@@ -162,6 +162,8 @@ type PDFFile struct {
 	Category string `json:"category"` // spec | cert
 	Name     string `json:"name"`
 	URL      string `json:"url"` // 完整下载地址
+	// External 表示这是原厂官网链接（如 ti.com），不是立创附件服务；下载时需注意可能被反爬。
+	External bool `json:"external,omitempty"`
 }
 
 // pdfAnnexResult 对应 showProductPDFAndPCB 的 result。

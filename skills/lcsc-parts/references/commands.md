@@ -44,6 +44,9 @@ lcsc-cli filter --catalog <id> [--keyword <词>] [--brand id,id] [--package 封�
   - `"值@param_13056"` 直接给编码
   - 另支持 `"品牌=WCH(沁恒)"`、`"封装=QFN-32(4x4)"` 以名取值
   - 多个 `--param` 之间为 AND；**取值/编码非法会直接报错（退出码 1），不会静默返回空**
+  - ⚠ `--package` 与 `"封装=..."` **不按逗号拆分**：立创 94% 的封装名本身含逗号（`SMD,4x4mm`）。多个封装请重复 `--package`（`--package A --package B`）。
+  - ⚠ `--brand` 只接受**品牌名**（如 `--brand "TI(德州仪器)"`）或**品牌 id**（`--brand 74`），不支持 `--brand "TDK,顺络"` 这种逗号多值；多品牌请重复 `--brand` 或用 `--param "品牌=..."`
+- **范围参数过大时自动分片**：如 `"额定电流>=3A"`（611 个档位）超过单次请求上限（约 160 档）时会自动拆成多片查询并合并（实测 5 片约 2.4s）。分片时每片取接口上限 30 条、合并后在本地按 `--sort` 排序并分页；输出 `note` 会提示「范围参数已分 N 片查询」，`total` 仅为单片显示值。⚠ 候选集是「每片前 30 条」的并集，**不等于全量命中集**——范围很大时请叠加 `--brand/--package/--minprice` 收窄，或拆成多个小范围分别查。
 - 不知参数名/可选值先跑 `--facets`（列出品牌、封装、各参数编码与可选值）。注意：部分小分类（如 PM2.5 传感器）立创没有配置参数 facet，此时返回只有 `brands/standards/arranges/total`、无 `params`，脚本解析需容错。
 - `--limit` 上限 30。**`total` 封顶显示 500，且分页约只能取到 1500 条**——大分类务必先用 `--param`/`--brand`/`--minprice` 收窄，输出会带 `capped`/`note` 提示。
 - 默认只返回现货；无现货结果时会提示预定候选，加 `--preorder` 查看预定料（语义同 `search`）。
@@ -53,7 +56,7 @@ lcsc-cli filter --catalog <id> [--keyword <词>] [--brand id,id] [--package 封�
 ```bash
 lcsc-cli substitute <C编号> [--price] [--json]
 ```
-列出替代料（含相似度与标签，国产+海外）；`--price` 并发补全每条库存/起价并与原型号对比。
+列出替代料（含相似度与标签，国产+海外）；`--price` 并发补全每条库存/起价/购买方式（`purchaseType`/`minOrderQty`）并与原型号对比。
 
 ## pdf — 数据手册 / 认证下载（落盘）
 ```bash
@@ -61,6 +64,7 @@ lcsc-cli pdf <C编号|型号> [--type spec|cert|all] [--out 目录] [--list] [--
 ```
 - `--type spec`（默认）规格书；`cert` 认证（ROHS/REACH/材料声明）；`all` 全部。
 - `--list` 只列文件+URL；`--out` 指定目录；`--json` 只输出清单不下载。
+- 部分商品立创侧无附件，只有原厂官网直链（`pdfLink`，如 ti.com），会以 `external: true` 标出；此时下载依赖原厂站点可用性。
 
 ## eda — EasyEDA 符号/封装导出（落盘）
 ```bash
@@ -73,6 +77,7 @@ lcsc-cli eda <C编号|型号> [--what symbol|footprint|both] [--out 目录] [--j
 lcsc-cli bom [文件|-] [--qty N] [--json]     # 每行 "C编号 [数量]"，省略/- 读 stdin
 ```
 批量查库存、按数量取阶梯价、算整单金额；缺料/缺货行标出。`--qty` 为无数量行的默认数量。
+BOM 首列必须是 C 编号；型号/描述等无法识别的行会在 stderr 逐行列出并告警（不再静默丢弃），需先用 `resolve` 转成 C 号。
 
 输出同时给「物料清单按需求量估算」与「实际采购金额（按起购量下单）」两个数：
 - 起购量按购买方式取：现货=`splitRatio`（拆零倍数），预定=`convesionRatio`（PC 页真实代采倍数）。
@@ -92,5 +97,6 @@ lcsc-cli catalogs [--match 名称] [--leaf] [--json]
 - **参数作用域**：每个子命令只接受自己的参数，用错（如 `part --catalog`）会明确报错，不再静默忽略。
 - **数值校验**：`--limit/--page/--qty/--catalog/--minprice/--maxprice` 非法值报错退出码 1，不会静默变 0。
 - **退出码**：成功 0；参数/用法错误 1；未查到 2；接口/网络错误 3。`catalogs` 无匹配也返回 2。
+- **resolve 的 `exactMatch`**：`--json` 输出含 `exactMatch` 布尔值；`false` 表示没有型号完全同名的料，`candidates` 是模糊匹配结果（仍 exit 0，需自行判断是否可用）。
 - **search 的过滤**：`--brand/--package/--param/--minprice/--maxprice` 走 list 接口服务端过滤（真实命中集），空则退出 2；不带过滤时仍走 Search 接口。
 - **--limit**：上限 30（search/filter 均生效并提示）；BOM 为并发查询，库存不足的行会标注。

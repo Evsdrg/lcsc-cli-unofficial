@@ -131,3 +131,18 @@ func TestCheckFlagScope(t *testing.T) {
 		}
 	}
 }
+
+func TestPackageFlagNotCSV(t *testing.T) {
+	f, _, code := parseFlags([]string{"filter", "--package", "SMD,4x4mm"})
+	if code != 0 {
+		t.Fatalf("parseFlags 失败: %d", code)
+	}
+	if len(f.packages) != 1 || f.packages[0] != "SMD,4x4mm" {
+		t.Fatalf("--package 不应拆逗号: %v", f.packages)
+	}
+	// 重复 --package 累积
+	f2, _, _ := parseFlags([]string{"filter", "--package", "A", "--package", "B"})
+	if len(f2.packages) != 2 {
+		t.Fatalf("重复 --package 应累积: %v", f2.packages)
+	}
+}

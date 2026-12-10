@@ -13,10 +13,68 @@ const (
 	listTotalCap = 500
 	// listFetchLimit 是分页大约能取到的条数上限（page50≈1500），再往后返回空。
 	listFetchLimit = 1500
-	// maxRangeExpand 是单个范围表达式最多展开的取值数，防止 query string 过长导致 HTTP 414。
-	// 实测：136 个档位（如 主频>=72MHz）可用，238 个档位（如 RAM>=1KB，约 4.7KB）会 414。
+	// maxRangeExpand 是单个范围表达式在**一次请求**里最多展开的取值数，防止 query string 过长导致 HTTP 414。
+	// 实测：160 档（约 3.9KB URL）可用，180 档（约 4.4KB）就 414。
+	// 超过该值的范围会由 chunkParams 分片查询后合并（如 额定电流>=3A 有 611 档 → 5 片）。
 	maxRangeExpand = 150
 )
+
+// ParamGroup 是同一参数的一组取值。接口里同一参数的多值用 $ 连接表示 OR，
+// 不同参数之间是 AND。Range 标记该组由范围表达式展开，取值过多时可按片拆分。
+type ParamGroup struct {
+	Code   string   // 参数编码，如 param_11295_n
+	Values []string // 取值列表
+	Range  bool     // 是否由范围展开（只有范围组允许分片）
+}
+
+// String 返回接口参数格式：v1@code$v2@code...
+func (g ParamGroup) String() string {
+	parts := make([]string, len(g.Values))
+	for i, v := range g.Values {
+		parts[i] = v + "@" + g.Code
+	}
+	return strings.Join(parts, "$")
+}
+
+// chunkParams 把参数组按单次请求可承载的取值数分片。
+// GET 的 query string 约 180 个「值@编码」项就会 414（实测 160 档可用）。
+// 分片只对 Range 组做：同参数多值本就是 OR，逐片查询再合并是等价的。
+func chunkParams(groups []ParamGroup, maxPerChunk int) [][]string {
+	if maxPerChunk <= 0 {
+		maxPerChunk = maxRangeExpand
+	}
+	base := make([]string, len(groups))
+	for i, g := range groups {
+		base[i] = g.String()
+	}
+	for i, g := range groups {
+		if !g.Range || len(g.Values) <= maxPerChunk {
+			continue
+		}
+		var out [][]string
+		for start := 0; start < len(g.Values); start += maxPerChunk {
+			end := start + maxPerChunk
+			if end > len(g.Values) {
+				end = len(g.Values)
+			}
+			sub := make([]ParamGroup, len(groups))
+			copy(sub, groups)
+			sub[i] = ParamGroup{Code: g.Code, Values: g.Values[start:end], Range: true}
+			out = append(out, chunkParams(sub, maxPerChunk)...)
+		}
+		return out
+	}
+	return [][]string{base}
+}
+
+// firstChunk 返回第一片参数（提示场景只需少量候选，不必跑全部分片）。
+func firstChunk(groups []ParamGroup) []string {
+	chunks := chunkParams(groups, maxRangeExpand)
+	if len(chunks) == 0 {
+		return nil
+	}
+	return chunks[0]
+}
 
 // paramResolver 汇总一个分类的筛选面，用于把人类可读的 --param 表达式
 // 解析成接口参数，并校验取值。
@@ -55,8 +113,8 @@ type rangeExpr struct{ op, val string }
 //   - "名>=值"/"名<=值" 数值范围（主频/RAM/尺寸 等），按 facet 取值列表展开
 //   - "值@编码"        直接给参数编码
 //
-// 另支持 "品牌=名称"、"封装=规格" 两种以名取值的过滤。
-func (r *paramResolver) resolveParamExprs(raw []string) (params, brands, standards []string, err error) {
+// 另支持 "品牌=名称"、"封装=规格" 两种以名取值的过滤（封装名可能含逗号，不拆分为多值）。
+func (r *paramResolver) resolveParamExprs(raw []string) (params []ParamGroup, brands, standards []string, err error) {
 	for _, expr := range raw {
 		expr = strings.TrimSpace(expr)
 		if expr == "" {
@@ -69,7 +127,7 @@ func (r *paramResolver) resolveParamExprs(raw []string) (params, brands, standar
 			if e := r.validateValueCode(code, val); e != nil {
 				return nil, nil, nil, e
 			}
-			params = append(params, expr)
+			params = append(params, ParamGroup{Code: code, Values: []string{val}})
 			continue
 		}
 
@@ -86,14 +144,7 @@ func (r *paramResolver) resolveParamExprs(raw []string) (params, brands, standar
 			if len(vals) == 0 {
 				return nil, nil, nil, fmt.Errorf("参数 %q 没有满足 %s%s 的取值", name, re.op, re.val)
 			}
-			if len(vals) > maxRangeExpand {
-				return nil, nil, nil, fmt.Errorf("参数 %q 满足 %s%s 的取值过多（%d 个），无法一次筛选；请缩小范围或改用其他参数收窄", name, re.op, re.val, len(vals))
-			}
-			codes := make([]string, len(vals))
-			for i, v := range vals {
-				codes[i] = v + "@" + pf.ParameterCode
-			}
-			params = append(params, strings.Join(codes, "$"))
+			params = append(params, ParamGroup{Code: pf.ParameterCode, Values: vals, Range: true})
 			continue
 		}
 
@@ -119,10 +170,10 @@ func (r *paramResolver) resolveParamExprs(raw []string) (params, brands, standar
 			continue
 		}
 		if isPackageName(name) {
-			for _, pv := range strings.Split(val, ",") {
-				if s := strings.TrimSpace(pv); s != "" {
-					standards = append(standards, s)
-				}
+			// 封装名本身可能含逗号（立创 94% 的封装是 SMD,4x4mm 这类），
+			// 因此不做逗号拆分，整串作为一个值。多封装请重复 --package。
+			if v := strings.TrimSpace(val); v != "" {
+				standards = append(standards, v)
 			}
 			continue
 		}
@@ -132,7 +183,7 @@ func (r *paramResolver) resolveParamExprs(raw []string) (params, brands, standar
 		if pf == nil {
 			return nil, nil, nil, fmt.Errorf("找不到参数 %q（可用 filter --catalog <id> --facets 查看参数名）", name)
 		}
-		var codes []string
+		var values []string
 		for _, v := range strings.Split(val, ",") {
 			v = strings.TrimSpace(v)
 			if v == "" {
@@ -141,12 +192,12 @@ func (r *paramResolver) resolveParamExprs(raw []string) (params, brands, standar
 			if !sliceContains(pf.ParameterValueList, v) {
 				return nil, nil, nil, fmt.Errorf("参数 %q 无取值 %q；可选: %s", name, v, sampleVals(pf.ParameterValueList, 8))
 			}
-			codes = append(codes, v+"@"+pf.ParameterCode)
+			values = append(values, v)
 		}
-		if len(codes) == 0 {
+		if len(values) == 0 {
 			return nil, nil, nil, fmt.Errorf("参数 %q 缺少取值", name)
 		}
-		params = append(params, strings.Join(codes, "$"))
+		params = append(params, ParamGroup{Code: pf.ParameterCode, Values: values})
 	}
 	return params, brands, standards, nil
 }

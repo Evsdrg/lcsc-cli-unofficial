@@ -207,3 +207,26 @@ func parallelFor(n, conc int, fn func(i int)) {
 	}
 	wg.Wait()
 }
+
+// sortProducts 按 sort 参数在本地排序（仅用于分片合并后的全局排序）。
+// 0 综合（保持接口顺序）/ 1 价格升 / 2 价格降 / 6 销量 / 8 库存降 / 9 库存升。
+func sortProducts(ps []Product, sortMode int) {
+	switch sortMode {
+	case 1:
+		sort.SliceStable(ps, func(i, j int) bool { return firstPriceNum(ps[i]) < firstPriceNum(ps[j]) })
+	case 2:
+		sort.SliceStable(ps, func(i, j int) bool { return firstPriceNum(ps[i]) > firstPriceNum(ps[j]) })
+	case 8:
+		sort.SliceStable(ps, func(i, j int) bool { return ps[i].TotalStock > ps[j].TotalStock })
+	case 9:
+		sort.SliceStable(ps, func(i, j int) bool { return ps[i].TotalStock < ps[j].TotalStock })
+	}
+}
+
+// firstPriceNum 返回首个阶梯价；无报价按极大值处理，保证排在最后。
+func firstPriceNum(p Product) float64 {
+	if len(p.PriceList) == 0 {
+		return 1e18
+	}
+	return p.PriceList[0].Price
+}

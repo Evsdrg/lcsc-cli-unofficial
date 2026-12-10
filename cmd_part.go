@@ -101,11 +101,15 @@ func cmdSubstitute(ctx context.Context, c *Client, query string, f flags) int {
 		return failEmpty()
 	}
 
-	// subRow 在替代料基础上可选附库存/起价。
+	// subRow 在替代料基础上可选附库存/起价与购买方式。
 	type subRow struct {
 		Substitute
-		Stock     *int64   `json:"stock,omitempty"`
-		UnitPrice *float64 `json:"unitPrice,omitempty"`
+		Stock        *int64   `json:"stock,omitempty"`
+		UnitPrice    *float64 `json:"unitPrice,omitempty"`
+		PurchaseType string   `json:"purchaseType,omitempty"`
+		MinOrderQty  int64    `json:"minOrderQty,omitempty"`
+		PreorderKind string   `json:"preorderKind,omitempty"`
+		purchaseText string   // 仅文本输出用
 	}
 	rows := make([]subRow, len(subs))
 	for i, s := range subs {
@@ -117,12 +121,24 @@ func cmdSubstitute(ctx context.Context, c *Client, query string, f flags) int {
 			origPrice = priceAtQty(op.PriceList, 1)
 		}
 		fill := func(i int, code string) {
-			if p, err := resolveProduct(ctx, c, code); err == nil && p != nil {
-				st := p.TotalStock
-				pr := priceAtQty(p.PriceList, 1)
-				rows[i].Stock = &st
-				rows[i].UnitPrice = &pr
+			p, err := resolveProduct(ctx, c, code)
+			if err != nil || p == nil {
+				return
 			}
+			st := p.TotalStock
+			pr := priceAtQty(p.PriceList, 1)
+			rows[i].Stock = &st
+			rows[i].UnitPrice = &pr
+			pi := purchaseInfo(*p, nil)
+			if pi.Type == PurchasePreorder {
+				if pc, err := c.PCPageInfo(ctx, p.ID); err == nil && pc != nil {
+					pi = purchaseInfo(*p, pc)
+				}
+			}
+			rows[i].PurchaseType = pi.Type
+			rows[i].MinOrderQty = pi.MinOrderQty
+			rows[i].PreorderKind = pi.PreorderKind
+			rows[i].purchaseText = pi.Text()
 		}
 		parallelFor(len(subs), 5, func(i int) { fill(i, subs[i].ProductCode) })
 	}
@@ -136,17 +152,20 @@ func cmdSubstitute(ctx context.Context, c *Client, query string, f flags) int {
 		if origPrice > 0 {
 			fmt.Printf("原型号 %s 起价 ¥%.4f（下方为替代料对比）\n", code, origPrice)
 		}
-		fmt.Fprintln(tw, "C编号\t型号\t品牌\t封装\t相似度\t库存\t起价\t标签")
+		fmt.Fprintln(tw, "C编号\t型号\t品牌\t封装\t相似度\t库存\t起价\t购买\t标签")
 		for _, r := range rows {
-			stock, price := "?", "?"
+			stock, price, buy := "?", "?", "?"
 			if r.Stock != nil {
 				stock = itoa64(*r.Stock)
 			}
 			if r.UnitPrice != nil {
 				price = fmt.Sprintf("%.4f", *r.UnitPrice)
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%.0f\t%s\t%s\t%s\n",
-				r.ProductCode, r.ProductModel, r.BrandName, r.EncapStandard, r.SimScore, stock, price, joinLabels(r.SubLabel))
+			if r.purchaseText != "" {
+				buy = r.purchaseText
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%.0f\t%s\t%s\t%s\t%s\n",
+				r.ProductCode, r.ProductModel, r.BrandName, r.EncapStandard, r.SimScore, stock, price, buy, joinLabels(r.SubLabel))
 		}
 	} else {
 		fmt.Fprintln(tw, "C编号\t型号\t品牌\t封装\t相似度\t标签")

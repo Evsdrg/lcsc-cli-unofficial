@@ -108,6 +108,24 @@ func (c *Client) PDFFiles(ctx context.Context, code string, id int64) ([]PDFFile
 			})
 		}
 	}
+	// 回退：部分商品 detail.pdfUrl 为空、附件接口也不给附件，只有顶层 pdfLink
+	// （指向原厂官网的直链，如 ti.com）。此前完全忽略该字段，导致有手册却报「未查到」。
+	if !haveSpec && r.PDFLink != "" {
+		for _, pf := range out {
+			if pf.Category == "spec" {
+				haveSpec = true
+				break
+			}
+		}
+		if !haveSpec {
+			out = append(out, PDFFile{
+				Category: "spec",
+				Name:     code + "_规格书_原厂链接.pdf",
+				URL:      r.PDFLink,
+				External: true,
+			})
+		}
+	}
 	return out, nil
 }
 

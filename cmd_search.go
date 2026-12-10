@@ -79,7 +79,18 @@ func promptPreorder(ctx context.Context, c *Client, query string, f flags) {
 		return
 	}
 	rows, err := enrichSearch(ctx, c, query, items, pf)
-	if err != nil || len(rows) == 0 {
+	if err != nil {
+		return
+	}
+	// c.Search(InStock=false) 是「不过滤」而非「仅预定」，必须本地筛掉现货行。
+	var pre []searchRow
+	for _, r := range rows {
+		if r.Type == PurchasePreorder {
+			pre = append(pre, r)
+		}
+	}
+	rows = pre
+	if len(rows) == 0 {
 		return
 	}
 	fmt.Fprintln(os.Stderr, "提示: 没有现货料，但有以下需预定的候选：")
@@ -215,7 +226,8 @@ func searchWithFilter(ctx context.Context, c *Client, query string, catalogs map
 	byCode := map[string]Product{}
 	for cat := range catalogs {
 		// 参数编码按分类不同，必须逐个分类解析，不能跨分类合并。
-		var params, pBrands, pStds []string
+		var params []ParamGroup
+		var pBrands, pStds []string
 		if len(f.params) > 0 {
 			_, ff, err := c.List(ctx, ListQuery{Catalog: cat, Page: 1, PageSize: 1})
 			if err != nil {
@@ -228,20 +240,22 @@ func searchWithFilter(ctx context.Context, c *Client, query string, catalogs map
 		}
 		brands := append(append([]string{}, f.brands...), pBrands...)
 		stds := append(append([]string{}, f.packages...), pStds...)
-		prods, _, err := c.List(ctx, ListQuery{Catalog: cat, Keyword: query, Page: f.page, PageSize: f.limit,
-			Sort: f.sort, InStock: !f.preorder, Brands: brands, Standards: stds, Arranges: f.arranges,
-			Params: params, PriceMin: f.minPrice, PriceMax: f.maxPrice})
-		if err != nil {
-			return nil, err
-		}
-		for _, p := range prods {
-			key := normalizeCode(p.Code)
-			if seen[key] {
-				continue
+		for _, chunk := range chunkParams(params, maxRangeExpand) {
+			prods, _, err := c.List(ctx, ListQuery{Catalog: cat, Keyword: query, Page: f.page, PageSize: f.limit,
+				Sort: f.sort, InStock: !f.preorder, Brands: brands, Standards: stds, Arranges: f.arranges,
+				Params: chunk, PriceMin: f.minPrice, PriceMax: f.maxPrice})
+			if err != nil {
+				return nil, err
 			}
-			seen[key] = true
-			byCode[key] = p
-			rows = append(rows, toSearchRow(p))
+			for _, p := range prods {
+				key := normalizeCode(p.Code)
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				byCode[key] = p
+				rows = append(rows, toSearchRow(p))
+			}
 		}
 	}
 	if len(rows) > f.limit {
@@ -272,12 +286,14 @@ func cmdFilter(ctx context.Context, c *Client, f flags) int {
 		return 1
 	}
 	if f.limit > 30 {
+		fmt.Fprintf(os.Stderr, "⚠ --limit 上限为 30（已按 30 处理；更多请用 --page 翻页）\n")
 		f.limit = 30
 	}
 
 	// 解析 --param 表达式（名=值 / 名>=值 / 值@编码 / 品牌=名 / 封装=名），
 	// 并做取值校验。需要该分类完整的筛选面（未过滤）来解析与校验。
-	var params, pBrands, pStds []string
+	var params []ParamGroup
+	var pBrands, pStds []string
 	if len(f.params) > 0 {
 		_, ff, err := c.List(ctx, ListQuery{Catalog: f.catalog, Page: 1, PageSize: 1})
 		if err != nil {
@@ -293,12 +309,71 @@ func cmdFilter(ctx context.Context, c *Client, f flags) int {
 		Catalog: f.catalog, Keyword: f.keyword, Page: f.page, PageSize: f.limit, Sort: f.sort, InStock: !f.preorder,
 		Brands:    append(append([]string{}, f.brands...), pBrands...),
 		Standards: append(append([]string{}, f.packages...), pStds...),
-		Arranges:  f.arranges, Params: params,
+		Arranges:  f.arranges, Params: nil,
 		PriceMin: f.minPrice, PriceMax: f.maxPrice,
 	}
-	prods, facets, err := c.List(ctx, q)
-	if err != nil {
-		return failErr(err)
+	// 范围展开超过单次请求上限时按片查询并合并（同参数多值是 OR）。
+	chunks := chunkParams(params, maxRangeExpand)
+	var prods []Product
+	var facets *Facets
+	seenProds := map[string]bool{}
+	need := f.page * f.limit // 分片模式：全局第 1..need 名必须从各片取够才能正确排序
+	if len(chunks) > 1 {
+		// 分片模式：要拿到「全局第 offset+1 .. offset+limit 名」，每片必须先取足前 offset+limit 名，
+		// 合并排序后再切。否则每片只取 30 条会漏掉本该进入全局前 N 的候选。
+		// 接口 pageSize 上限 30，所以每片翻 ceil(need/30) 页。
+		pagesPerChunk := (need + 29) / 30
+		for _, chunk := range chunks {
+			for pg := 1; pg <= pagesPerChunk; pg++ {
+				q.Params = chunk
+				q.Page = pg
+				q.PageSize = 30
+				pp, ff, err := c.List(ctx, q)
+				if err != nil {
+					return failErr(err)
+				}
+				if facets == nil {
+					facets = ff
+				}
+				if len(pp) == 0 {
+					break
+				}
+				for _, p := range pp {
+					key := normalizeCode(p.Code)
+					if seenProds[key] {
+						continue
+					}
+					seenProds[key] = true
+					prods = append(prods, p)
+				}
+				if len(pp) < 30 {
+					break
+				}
+			}
+		}
+		if len(prods) > 1 {
+			sortProducts(prods, f.sort)
+		}
+		offset := (f.page - 1) * f.limit
+		if offset >= len(prods) {
+			prods = nil
+		} else {
+			prods = prods[offset:]
+			if len(prods) > f.limit {
+				prods = prods[:f.limit]
+			}
+		}
+	} else {
+		q.Params = firstChunk(params)
+		pp, ff, err := c.List(ctx, q)
+		if err != nil {
+			return failErr(err)
+		}
+		facets = ff
+		prods = pp
+	}
+	if facets == nil {
+		facets = &Facets{}
 	}
 
 	// total 语义：接口 total 封顶显示 500，分页约可取到 1500 条。
@@ -309,10 +384,22 @@ func cmdFilter(ctx context.Context, c *Client, f flags) int {
 	if capped {
 		note = fmt.Sprintf("总数封顶显示 %d；分页约可取到 %d 条，更多的请用 --param/--brand/--minprice 等收窄", listTotalCap, listFetchLimit)
 	}
+	// 范围展开分片时：每片只取接口上限 30 条，合并后 total 只是单片显示值，
+	// 且候选集合是「每片前 30 条」的并集，不等于全量命中集。
+	if len(chunks) > 1 {
+		msg := fmt.Sprintf("范围参数已分 %d 片查询（单片 %d 档以内）", len(chunks), maxRangeExpand)
+		msg += "；total 仅为单片显示值"
+		msg += fmt.Sprintf("；每片已取前 %d 名合并排序", need)
+		if note != "" {
+			note += "；" + msg
+		} else {
+			note = msg
+		}
+	}
 
 	if len(prods) == 0 {
 		if !f.preorder {
-			promptFilterPreorder(ctx, c, f)
+			promptFilterPreorder(ctx, c, f, params, pBrands, pStds)
 		}
 		return failEmpty()
 	}
@@ -354,23 +441,36 @@ func cmdFilter(ctx context.Context, c *Client, f flags) int {
 }
 
 // promptFilterPreorder 在默认（仅现货）筛选为空时，回退查一次含预定的结果并提示。
-func promptFilterPreorder(ctx context.Context, c *Client, f flags) {
+// 必须带上与主查询相同的参数条件（params/brands/standards），否则提示的候选与筛选条件无关。
+func promptFilterPreorder(ctx context.Context, c *Client, f flags, params []ParamGroup, extraBrands, extraStds []string) {
 	pf := f
 	pf.preorder = true
 	pf.limit = 5
 	prods, _, err := c.List(ctx, ListQuery{
 		Catalog: pf.catalog, Keyword: pf.keyword, Page: 1, PageSize: pf.limit, Sort: pf.sort, InStock: false,
-		Brands: pf.brands, Standards: pf.packages, Arranges: pf.arranges,
+		Brands:    append(append([]string{}, pf.brands...), extraBrands...),
+		Standards: append(append([]string{}, pf.packages...), extraStds...),
+		Arranges:  pf.arranges, Params: firstChunk(params),
 		PriceMin: pf.minPrice, PriceMax: pf.maxPrice,
 	})
 	if err != nil || len(prods) == 0 {
 		return
 	}
-	rows := make([]productRow, len(prods))
+	var rows []productRow
 	byCode := map[string]Product{}
-	for i, p := range prods {
-		rows[i] = toProductRow(p)
+	for _, p := range prods {
+		r := toProductRow(p)
+		if r.Type != PurchasePreorder { // InStock=false 是「不过滤」，本地筛掉现货
+			continue
+		}
+		rows = append(rows, r)
 		byCode[normalizeCode(p.Code)] = p
+	}
+	if len(rows) == 0 {
+		return
+	}
+	if len(rows) > pf.limit {
+		rows = rows[:pf.limit]
 	}
 	fillProductPreorder(ctx, c, rows, byCode)
 	fmt.Fprintln(os.Stderr, "提示: 没有现货料，但有以下需预定的候选：")
