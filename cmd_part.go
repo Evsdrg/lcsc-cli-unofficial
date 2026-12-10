@@ -120,8 +120,8 @@ func cmdSubstitute(ctx context.Context, c *Client, query string, f flags) int {
 		if op, err := resolveProduct(ctx, c, code); err == nil && op != nil {
 			origPrice = priceAtQty(op.PriceList, 1)
 		}
-		fill := func(i int, code string) {
-			p, err := resolveProduct(ctx, c, code)
+		parallelFor(ctx, len(subs), batchConcurrency, func(i int) {
+			p, err := resolveProduct(ctx, c, subs[i].ProductCode)
 			if err != nil || p == nil {
 				return
 			}
@@ -129,18 +129,12 @@ func cmdSubstitute(ctx context.Context, c *Client, query string, f flags) int {
 			pr := priceAtQty(p.PriceList, 1)
 			rows[i].Stock = &st
 			rows[i].UnitPrice = &pr
-			pi := purchaseInfo(*p, nil)
-			if pi.Type == PurchasePreorder {
-				if pc, err := c.PCPageInfo(ctx, p.ID); err == nil && pc != nil {
-					pi = purchaseInfo(*p, pc)
-				}
-			}
+			pi := c.lookupPurchaseInfo(ctx, *p)
 			rows[i].PurchaseType = pi.Type
 			rows[i].MinOrderQty = pi.MinOrderQty
 			rows[i].PreorderKind = pi.PreorderKind
 			rows[i].purchaseText = pi.Text()
-		}
-		parallelFor(len(subs), 5, func(i int) { fill(i, subs[i].ProductCode) })
+		})
 	}
 
 	if f.json {

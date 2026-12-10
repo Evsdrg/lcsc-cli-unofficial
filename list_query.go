@@ -145,32 +145,46 @@ func queryListPage(ctx context.Context, c *Client, queries []ListQuery, page, si
 			mayHaveMore = mayHaveMore || pg == pages
 		}
 	}
-	// 综合排序和销量缺少跨请求比较值。按各路排名交错，避免加深窗口时重排旧页。
-	seen := make(map[string]bool)
-	var merged []Product
-	for i := 0; ; i++ {
-		any := false
-		for _, batch := range batches {
-			if i >= len(batch) {
-				continue
-			}
-			any = true
-			p := batch[i]
-			key := normalizeCode(p.Code)
-			if key != "" && !seen[key] {
-				seen[key] = true
-				merged = append(merged, p)
-			}
-		}
-		if !any {
-			break
-		}
-	}
-	sortProducts(merged, queries[0].Sort)
+	mode := queries[0].Sort
+	merged := mergeListBatches(batches, mode, end)
 	start := end - size
 	if start < len(merged) {
 		out.products = merged[start:min(end, len(merged))]
 	}
 	out.hasMore = len(merged) > end || (len(out.products) > 0 && mayHaveMore && end < listFetchLimit)
 	return out, nil
+}
+
+// mergeListBatches 按各路排名交错并去重。价格和库存排序需要检查整个候选窗口。
+func mergeListBatches(batches [][]Product, mode, end int) []Product {
+	locallySortable := mode == 1 || mode == 2 || mode == 8 || mode == 9
+	active := make([][]Product, 0, len(batches))
+	for _, batch := range batches {
+		if len(batch) > 0 {
+			active = append(active, batch)
+		}
+	}
+	seen := make(map[string]struct{})
+	var merged []Product
+	for len(active) > 0 {
+		remaining := active[:0]
+		for _, batch := range active {
+			if len(batch) > 1 {
+				remaining = append(remaining, batch[1:])
+			}
+			p := batch[0]
+			key := normalizeCode(p.Code)
+			if _, exists := seen[key]; key == "" || exists {
+				continue
+			}
+			seen[key] = struct{}{}
+			merged = append(merged, p)
+			if !locallySortable && len(merged) > end {
+				return merged
+			}
+		}
+		active = remaining
+	}
+	sortProducts(merged, mode)
+	return merged
 }

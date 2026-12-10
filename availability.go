@@ -140,6 +140,15 @@ func (p PurchaseInfo) Short() string {
 	return "预定"
 }
 
+func (c *Client) lookupPurchaseInfo(ctx context.Context, p Product) PurchaseInfo {
+	if p.ProductStockStatus != "yes" {
+		if pc, err := c.PCPageInfo(ctx, p.ID); err == nil && pc != nil {
+			return purchaseInfo(p, pc)
+		}
+	}
+	return purchaseInfo(p, nil)
+}
+
 // fillSearchPreorder 对无现货行补全真实起购量（PC 页 convesionRatio）。
 func fillSearchPreorder(ctx context.Context, c *Client, rows []searchRow, prods map[string]Product) {
 	var idx []int
@@ -151,15 +160,10 @@ func fillSearchPreorder(ctx context.Context, c *Client, rows []searchRow, prods 
 	if len(idx) == 0 {
 		return
 	}
-	parallelFor(len(idx), 5, func(k int) {
+	parallelFor(ctx, len(idx), batchConcurrency, func(k int) {
 		i := idx[k]
-		p, ok := prods[normalizeCode(rows[i].Code)]
-		if !ok {
-			return
-		}
-		pc, err := c.PCPageInfo(ctx, p.ID)
-		if err == nil && pc != nil {
-			rows[i].PurchaseInfo = purchaseInfo(p, pc)
+		if p, ok := prods[normalizeCode(rows[i].Code)]; ok {
+			rows[i].PurchaseInfo = c.lookupPurchaseInfo(ctx, p)
 		}
 	})
 }
@@ -175,15 +179,10 @@ func fillProductPreorder(ctx context.Context, c *Client, rows []productRow, prod
 	if len(idx) == 0 {
 		return
 	}
-	parallelFor(len(idx), 5, func(k int) {
+	parallelFor(ctx, len(idx), batchConcurrency, func(k int) {
 		i := idx[k]
-		p, ok := prods[normalizeCode(rows[i].Code)]
-		if !ok {
-			return
-		}
-		pc, err := c.PCPageInfo(ctx, p.ID)
-		if err == nil && pc != nil {
-			rows[i].PurchaseInfo = purchaseInfo(p, pc)
+		if p, ok := prods[normalizeCode(rows[i].Code)]; ok {
+			rows[i].PurchaseInfo = c.lookupPurchaseInfo(ctx, p)
 		}
 	})
 }

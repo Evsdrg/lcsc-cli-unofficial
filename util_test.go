@@ -111,11 +111,11 @@ func TestTTLFor(t *testing.T) {
 
 func TestPriceAtQty(t *testing.T) {
 	breaks := []PriceBreak{
+		{StartNumber: 100, EndNumber: -1, Price: 0.5},
 		{StartNumber: 1, EndNumber: 9, Price: 1.0},
 		{StartNumber: 10, EndNumber: 99, Price: 0.8},
-		{StartNumber: 100, EndNumber: -1, Price: 0.5},
 	}
-	cases := map[int]float64{1: 1.0, 9: 1.0, 10: 0.8, 50: 0.8, 100: 0.5, 1000: 0.5}
+	cases := map[int]float64{0: 1.0, 1: 1.0, 9: 1.0, 10: 0.8, 50: 0.8, 100: 0.5, 1000: 0.5}
 	for qty, want := range cases {
 		if got := priceAtQty(breaks, qty); got != want {
 			t.Errorf("priceAtQty(%d)=%v want %v", qty, got, want)

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -105,40 +104,31 @@ func cmdBom(ctx context.Context, c *Client, file string, qtyDefault int, jsonOut
 		Breaks     []PriceBreak `json:"priceBreaks,omitempty"`
 	}
 	rows := make([]row, len(lines))
+	products := lookupBomProducts(ctx, c, lines)
 	var total, orderTotal float64
-	// 并发查询（最多 5 路），避免逐行串行耗时。
-	parallelFor(len(lines), 5, func(i int) {
-		ln := lines[i]
+	var shortage, belowMOQ int
+	for i, ln := range lines {
 		r := row{Code: ln.Code, Qty: ln.Qty, OrderQty: ln.Qty}
-		if p, err := resolveProduct(ctx, c, ln.Code); err == nil && p != nil {
+		lookup := products[ln.Code]
+		if p := lookup.product; p != nil {
 			r.Model, r.Brand, r.Package = p.Model, p.BrandName, p.Standard
 			r.Stock, r.Breaks, r.Split = p.TotalStock, p.PriceList, p.SplitRatio
-			pi := purchaseInfo(*p, nil)
-			if pi.Type == PurchasePreorder {
-				if pc, err := c.PCPageInfo(ctx, p.ID); err == nil && pc != nil {
-					pi = purchaseInfo(*p, pc)
-				}
-			}
-			r.PurchaseInfo = pi
-			r.MinBuy = pi.MinOrderQty
+			r.PurchaseInfo = lookup.purchase
+			r.MinBuy = lookup.purchase.MinOrderQty
 			r.OrderQty, r.BelowMOQ = bomOrderQty(ln.Qty, r.MinBuy)
-			// 两个口径分开算：需求量单价 vs 实际下单量单价（阶梯价可能不同档）。
 			r.UnitPrice = priceAtQty(p.PriceList, ln.Qty)
-			r.OrderPrice = priceAtQty(p.PriceList, r.OrderQty)
+			r.OrderPrice = r.UnitPrice
+			if r.BelowMOQ {
+				r.OrderPrice = priceAtQty(p.PriceList, r.OrderQty)
+			}
 			r.LineTotal = r.UnitPrice * float64(ln.Qty)
 			r.OrderCost = r.OrderPrice * float64(r.OrderQty)
 			r.OK = r.UnitPrice > 0
 			r.Shortage = r.OK && r.Stock < int64(r.OrderQty)
 		}
 		rows[i] = r
-	})
-	for _, r := range rows {
 		total += r.LineTotal
 		orderTotal += r.OrderCost
-	}
-
-	var shortage, belowMOQ int
-	for _, r := range rows {
 		if r.Shortage {
 			shortage++
 		}
@@ -196,6 +186,34 @@ func cmdBom(ctx context.Context, c *Client, file string, qtyDefault int, jsonOut
 	return 0
 }
 
+type bomProduct struct {
+	product  *Product
+	purchase PurchaseInfo
+}
+
+// lookupBomProducts 每个 C 编号只查一次，数量和报价仍由原始行各自计算。
+func lookupBomProducts(ctx context.Context, c *Client, lines []bomLine) map[string]bomProduct {
+	products := make(map[string]bomProduct)
+	var codes []string
+	for _, line := range lines {
+		if _, exists := products[line.Code]; !exists {
+			products[line.Code] = bomProduct{}
+			codes = append(codes, line.Code)
+		}
+	}
+	results := make([]bomProduct, len(codes))
+	parallelFor(ctx, len(codes), batchConcurrency, func(i int) {
+		p, err := resolveProduct(ctx, c, codes[i])
+		if err == nil && p != nil {
+			results[i] = bomProduct{product: p, purchase: c.lookupPurchaseInfo(ctx, *p)}
+		}
+	})
+	for i, code := range codes {
+		products[code] = results[i]
+	}
+	return products
+}
+
 func bomOrderQty(qty int, minBuy int64) (int, bool) {
 	if int64(qty) < minBuy {
 		return int(minBuy), true
@@ -228,14 +246,15 @@ func priceAtQty(breaks []PriceBreak, qty int) float64 {
 	if len(breaks) == 0 {
 		return 0
 	}
-	// 按起始数量排序，找最后一个 start<=qty
-	sorted := append([]PriceBreak{}, breaks...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].StartNumber < sorted[j].StartNumber })
-	price := sorted[0].Price
-	for _, b := range sorted {
-		if int64(qty) >= b.StartNumber {
-			price = b.Price
+	best := breaks[0]
+	for _, candidate := range breaks[1:] {
+		// 低于所有起始数量时沿用最小数量档，否则取不超过需求量的最高数量档。
+		switch {
+		case best.StartNumber > int64(qty) && candidate.StartNumber < best.StartNumber:
+			best = candidate
+		case best.StartNumber <= candidate.StartNumber && candidate.StartNumber <= int64(qty):
+			best = candidate
 		}
 	}
-	return price
+	return best.Price
 }

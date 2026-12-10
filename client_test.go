@@ -118,6 +118,21 @@ func TestDoRawNon200NotCached(t *testing.T) {
 	}
 }
 
+func TestRateLimitResponseIsNotRetried(t *testing.T) {
+	c := newTestClient(t, Config{})
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Retry-After", "10")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	t.Cleanup(srv.Close)
+	_, status, err := c.doRaw(context.Background(), http.MethodGet, srv.URL, nil, nil, nil)
+	if err != nil || status != http.StatusTooManyRequests || requests.Load() != 1 {
+		t.Fatalf("status = %d, err = %v, requests = %d", status, err, requests.Load())
+	}
+}
+
 func TestDoRawConcurrent(t *testing.T) {
 	c := newTestClient(t, Config{ArchiveEnabled: true, StaleMode: "serve-stale", TTLHours: 1})
 	ts, _ := countingServer(t, "ok")
@@ -140,7 +155,7 @@ func TestDoRawConcurrent(t *testing.T) {
 func TestParallelFor(t *testing.T) {
 	n := 100
 	out := make([]int, n)
-	parallelFor(n, 8, func(i int) { out[i] = i * 2 })
+	parallelFor(context.Background(), n, 8, func(i int) { out[i] = i * 2 })
 	for i := 0; i < n; i++ {
 		if out[i] != i*2 {
 			t.Fatalf("out[%d]=%d want %d", i, out[i], i*2)

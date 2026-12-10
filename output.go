@@ -6,7 +6,6 @@ import (
 	"os"
 	"sort"
 	"strings"
-	"sync"
 	"text/tabwriter"
 )
 
@@ -188,25 +187,6 @@ func sortByStockDesc(rows []searchRow) {
 
 // joinLabels 用逗号连接标签。
 func joinLabels(labels []string) string { return strings.Join(labels, ",") }
-
-// parallelFor 以最多 conc 个并发执行 fn(i)，i ∈ [0,n)。
-func parallelFor(n, conc int, fn func(i int)) {
-	if conc < 1 {
-		conc = 1
-	}
-	sem := make(chan struct{}, conc)
-	var wg sync.WaitGroup
-	for i := 0; i < n; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			fn(i)
-		}(i)
-	}
-	wg.Wait()
-}
 
 // sortProducts 按列表响应中可用的字段排序。
 func sortProducts(ps []Product, sortMode int) {

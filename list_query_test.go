@@ -116,6 +116,23 @@ func TestQueryListPageMergeAcrossPages(t *testing.T) {
 	}
 }
 
+func TestMergeListBatchesInterleavesUnevenShards(t *testing.T) {
+	batches := [][]Product{
+		{{Code: "C1"}, {Code: "C4"}},
+		nil,
+		{{Code: "c1"}},
+		{{Code: "C2"}, {Code: "C3"}, {Code: "C5"}, {Code: "C6"}},
+	}
+	got := mergeListBatches(batches, 6, 4)
+	var codes []string
+	for _, product := range got {
+		codes = append(codes, product.Code)
+	}
+	if want := []string{"C1", "C2", "C4", "C3", "C5"}; !slices.Equal(codes, want) {
+		t.Fatalf("codes = %v, want %v", codes, want)
+	}
+}
+
 func TestSortProductsPutsUnpricedLast(t *testing.T) {
 	for _, mode := range []int{1, 2} {
 		products := []Product{{Code: "unknown"}, {Code: "low", PriceList: []PriceBreak{{Price: 1}}}, {Code: "high", PriceList: []PriceBreak{{Price: 2}}}}
