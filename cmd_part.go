@@ -37,6 +37,9 @@ func cmdPart(ctx context.Context, c *Client, query string, f flags) int {
 		out.Weight, out.Cycle = prod.ProductWeight, prod.ProductCycle
 		out.CouponAmount, out.CouponThreshold = prod.CouponAmount, prod.CouponThreshold
 	}
+	if len(det.Param) == 0 {
+		fmt.Fprintf(os.Stderr, "提示: 立创未提供该料参数，建议 lcsc-cli pdf %s --out . 下载手册核实\n", code)
+	}
 	if f.json {
 		emitJSON(out)
 		return 0

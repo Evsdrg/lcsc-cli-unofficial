@@ -4,12 +4,20 @@ import "testing"
 
 func TestMapAlias(t *testing.T) {
 	cases := map[string]string{
-		"TFT": "LCD显示屏",
-		"tft": "LCD显示屏",
-		"GPS": "卫星定位模块",
-		"功放":  "音频功率放大器",
-		"mcu": "单片机(MCU/MPU/SOC)",
-		"未知词": "未知词", // 未命中别名，原样返回
+		"TFT":   "LCD显示屏",
+		"tft":   "LCD显示屏",
+		"GPS":   "卫星定位模块",
+		"功放":    "音频功率放大器",
+		"mcu":   "单片机(MCU/MPU/SOC)",
+		"空气质量":  "气体传感器",
+		"颗粒物":   "PM2.5传感器",
+		"光强":    "环境光传感器",
+		"充电芯片":  "电池管理",
+		"降压":    "DC-DC电源芯片",
+		"cat.1": "2G/3G/4G/5G模块",
+		"adc":   "模数转换芯片ADC",
+		"flash": "NOR FLASH",
+		"未知词":   "未知词", // 未命中别名，原样返回
 	}
 	for in, want := range cases {
 		if got := mapAlias(in); got != want {
