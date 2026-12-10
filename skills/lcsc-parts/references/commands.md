@@ -33,10 +33,11 @@ lcsc-cli filter --catalog <id> [--keyword <词>] [--brand id,id] [--package 封�
   - `"CPU内核=ARM Cortex-M7"` 按参数名（自动解析编码）
   - `"CPU内核=RISC-V4C,STM8"` 多值 OR（逗号）
   - `"CPU最大主频>=72MHz"` / `"尺寸(inch)<=2"` 数值范围（>= <= > <，自动按 facet 取值展开，带单位换算）
+  - `"温度精度<=±0.5℃"` / `"湿度精度<=±3%RH"` 精度类参数也支持范围（± 前缀按误差幅度比较；也可写 `"温度精度=±0.5℃"` 精确枚举）
   - `"值@param_13056"` 直接给编码
   - 另支持 `"品牌=WCH(沁恒)"`、`"封装=QFN-32(4x4)"` 以名取值
   - 多个 `--param` 之间为 AND；**取值/编码非法会直接报错（退出码 1），不会静默返回空**
-- 不知参数名/可选值先跑 `--facets`（列出品牌、封装、各参数编码与可选值）。
+- 不知参数名/可选值先跑 `--facets`（列出品牌、封装、各参数编码与可选值）。注意：部分小分类（如 PM2.5 传感器）立创没有配置参数 facet，此时返回只有 `brands/standards/arranges/total`、无 `params`，脚本解析需容错。
 - `--limit` 上限 30。**`total` 封顶显示 500，且分页约只能取到 1500 条**——大分类务必先用 `--param`/`--brand`/`--minprice` 收窄，输出会带 `capped`/`note` 提示。
 - 注意：facet 能力筛选会漏掉「能力达标但未标注」的料（如某 I2S 功放「通道数=-」），关键件需用 `search`/`part` 复核。
 
@@ -64,6 +65,11 @@ lcsc-cli eda <C编号|型号> [--what symbol|footprint|both] [--out 目录] [--j
 lcsc-cli bom [文件|-] [--qty N] [--json]     # 每行 "C编号 [数量]"，省略/- 读 stdin
 ```
 批量查库存、按数量取阶梯价、算整单金额；缺料/缺货行标出。`--qty` 为无数量行的默认数量。
+
+输出同时给「物料清单按需求量估算」与「实际采购金额（按起订量下单）」两个数：
+- 需求量低于立创最小起订量（`minBuyNumber`）时标 `⚠低于起订量(下N)`，采购成本按起订量×阶梯价计算。
+- 库存低于实际下单量时标 `⚠库存不足`。
+- `--json` 里每行含 `minBuyNumber / splitRatio / orderQty / orderCost / belowMoq / shortage`，顶层含 `orderTotal / belowMoqCount / shortageCount`。
 
 ## catalogs — 分类树
 ```bash

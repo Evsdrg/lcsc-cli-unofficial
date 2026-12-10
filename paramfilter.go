@@ -283,10 +283,22 @@ func expandRange(vals []string, op, tstr string) ([]string, error) {
 
 var numRe = regexp.MustCompile(`^(-?[\d.]+)\s*([A-Za-zΩ%]+)?$`)
 
+// numReTol 匹配带 ± 前缀的公差值（如 ±0.5℃ / ±3%RH / ±2%）。
+// 只用于「精度」类单值参数；范围串（如 -40℃~+85℃）不会被 numRe 匹配，仍跳过。
+var numReTol = regexp.MustCompile(`^±\s*([\d.]+)\s*([A-Za-zΩ%℃]+)?$`)
+
 // parseNumber 解析带单位的数值，归一化到各量纲的基准单位。
 // 返回 (基准数值, 量纲, 是否带单位, 是否可解析)。纯数字量纲为 "plain"。
+// 带 ± 前缀的精度值按误差幅度解析（±0.5℃ -> 0.5, temp），便于用 <= 筛选「精度优于」。
 func parseNumber(s string) (float64, string, bool, bool) {
 	s = strings.TrimSpace(s)
+	if m := numReTol.FindStringSubmatch(s); m != nil {
+		x, err := strconv.ParseFloat(m[1], 64)
+		if err != nil {
+			return 0, "", false, false
+		}
+		return scaleUnit(x, m[2]), dimOf(m[2]), m[2] != "", true
+	}
 	m := numRe.FindStringSubmatch(s)
 	if m == nil {
 		return 0, "", false, false
@@ -295,42 +307,56 @@ func parseNumber(s string) (float64, string, bool, bool) {
 	if err != nil {
 		return 0, "", false, false
 	}
-	switch m[2] {
+	return scaleUnit(x, m[2]), dimOf(m[2]), m[2] != "", true
+}
+
+// dimOf 把单位映射到量纲名称；未知单位按 unit:<原文> 处理。
+func dimOf(unit string) string {
+	switch unit {
 	case "":
-		return x, "plain", false, true
-	case "kHz":
-		return x * 0.001, "freq", true, true
-	case "MHz":
-		return x, "freq", true, true
-	case "GHz":
-		return x * 1000, "freq", true, true
-	case "B", "Byte":
-		return x / 1024, "mem", true, true
-	case "KB":
-		return x, "mem", true, true
-	case "MB":
-		return x * 1024, "mem", true, true
-	case "GB":
-		return x * 1024 * 1024, "mem", true, true
-	case "mW":
-		return x * 0.001, "power", true, true
-	case "W":
-		return x, "power", true, true
-	case "mV":
-		return x * 0.001, "volt", true, true
-	case "V":
-		return x, "volt", true, true
-	case "kΩ":
-		return x * 1000, "ohm", true, true
-	case "Ω":
-		return x, "ohm", true, true
-	case "%":
-		return x, "pct", true, true
+		return "plain"
+	case "kHz", "MHz", "GHz":
+		return "freq"
+	case "B", "Byte", "KB", "MB", "GB":
+		return "mem"
+	case "mW", "W":
+		return "power"
+	case "mV", "V":
+		return "volt"
+	case "kΩ", "Ω":
+		return "ohm"
+	case "%", "%RH":
+		return "pct"
+	case "℃":
+		return "temp"
 	case "bit":
-		return x, "bit", true, true
+		return "bit"
 	default:
-		return x, "unit:" + m[2], true, true
+		return "unit:" + unit
 	}
+}
+
+// scaleUnit 把数值按单位归一化到量纲基准单位。
+func scaleUnit(x float64, unit string) float64 {
+	switch unit {
+	case "kHz":
+		return x * 0.001
+	case "GHz":
+		return x * 1000
+	case "B", "Byte":
+		return x / 1024
+	case "MB":
+		return x * 1024
+	case "GB":
+		return x * 1024 * 1024
+	case "mW":
+		return x * 0.001
+	case "mV":
+		return x * 0.001
+	case "kΩ":
+		return x * 1000
+	}
+	return x
 }
 
 func sliceContains(list []string, s string) bool {

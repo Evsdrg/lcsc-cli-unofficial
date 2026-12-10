@@ -116,3 +116,53 @@ func TestResolveParamExprs(t *testing.T) {
 		t.Fatal("期望未知品牌报错")
 	}
 }
+
+func TestParseNumberTolerance(t *testing.T) {
+	cases := []struct {
+		in   string
+		want float64
+		dim  string
+	}{
+		{"±0.5℃", 0.5, "temp"},
+		{"±3%RH", 3, "pct"},
+		{"±2%", 2, "pct"},
+		{"±1.5", 1.5, "plain"},
+		{"±0.25℃", 0.25, "temp"},
+	}
+	for _, c := range cases {
+		num, dim, _, ok := parseNumber(c.in)
+		if !ok || num != c.want || dim != c.dim {
+			t.Errorf("parseNumber(%q)=%v,%s,%v want %v,%s", c.in, num, dim, ok, c.want, c.dim)
+		}
+	}
+	// 范围串仍然不可解析（应跳过，不参与数值比较）
+	if _, _, _, ok := parseNumber("-40℃~+85℃"); ok {
+		t.Error("-40℃~+85℃ 不应被解析为单值")
+	}
+}
+
+func TestExpandRangeTolerance(t *testing.T) {
+	vals := []string{"-", "±2℃", "±1℃", "±0.5℃", "±0.2℃"}
+	got, err := expandRange(vals, "<=", "±0.5℃")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"±0.5℃", "±0.2℃"}
+	if len(got) != len(want) {
+		t.Fatalf("expandRange <=±0.5℃ got %v want %v", got, want)
+	}
+
+	hum := []string{"±5%RH", "±3%RH", "±2%RH"}
+	got2, err := expandRange(hum, "<=", "±3%RH")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got2) != 2 || got2[0] != "±3%RH" || got2[1] != "±2%RH" {
+		t.Fatalf("expandRange <=±3%%RH got %v", got2)
+	}
+
+	// 无量纲阈值配带单位取值：应可比较（不报单位不匹配）
+	if _, err := expandRange(vals, "<=", "0.5"); err != nil {
+		t.Fatalf("plain threshold vs temp values 不应报错: %v", err)
+	}
+}
