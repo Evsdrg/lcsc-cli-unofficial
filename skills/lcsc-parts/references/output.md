@@ -7,7 +7,7 @@
 - `resolve` → `{query, count, candidates[]}`（candidates 同 search 行）
 - `pdf` → `{code, files[]}`，files 元素 `{category(spec|cert), name, url}`
 - `eda` → `{code, title, package, model3d, thumb, szlcsc, symbol?, footprint?}`
-- `filter` → `{total, products[], facets?}`
+- `filter` → `{total, capped, hasMore, products[], note?, facets?}`（`capped`=总数封顶 500，`note` 提示分页上限）
 - `bom` → `{items[], total}`
 
 `priceBreaks[]` 元素 `{startNumber, endNumber, price}`，`endNumber=-1` 表示无上限。

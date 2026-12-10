@@ -39,8 +39,11 @@ const usage = `lcsc-cli — 立创商城元器件查询（非官方第三方工�
   --keyword <词>         关键词
   --brand <id,id>        品牌 id（可逗号分隔，值见 facets.brands[].value）
   --package <封装>       封装，如 LQFP-48(7x7)，逗号分隔多个
-  --param "名=值"        参数筛选（按名称自动解析编码），可重复
-  --param "值@编码"      参数筛选（直接给编码，如 "ARM Cortex-M3@param_13056"）
+  --param "名=值"        按参数名筛选；多值用逗号 OR，如 "CPU内核=RISC-V4C,STM8"
+  --param "名>=值"       数值范围（主频/尺寸/RAM 等），用 >= <= > <，如 "CPU最大主频>=72MHz"
+  --param "值@编码"      直接给参数编码，如 "ARM Cortex-M3@param_13056"
+  --param "品牌=名称"    按品牌名筛选，如 "品牌=WCH(沁恒)"
+  --param "封装=规格"    按封装名筛选，如 "封装=QFN-32(4x4)"
   --minprice <元> --maxprice <元>   价格区间
   --facets               附带输出可选筛选项（品牌/封装/参数取值）
 

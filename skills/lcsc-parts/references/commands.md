@@ -25,9 +25,16 @@ lcsc-cli filter --catalog <id> [--keyword <词>] [--brand id,id] [--package 封�
   [--stock] [--sort N] [--limit N] [--page N] [--facets] [--json]
 ```
 - `--catalog` 必填，分类 id 用 `catalogs --match <名称>` 查（如 `单片机(MCU/MPU/SOC)`=11329）。
-- `--param`：`"CPU内核=ARM Cortex-M7"`（按名自动解析编码）或 `"ARM Cortex-M7@param_13056"`（直接给编码）。
+- `--param` 支持四种写法（推荐用「能力筛选」，不必拉全量）：
+  - `"CPU内核=ARM Cortex-M7"` 按参数名（自动解析编码）
+  - `"CPU内核=RISC-V4C,STM8"` 多值 OR（逗号）
+  - `"CPU最大主频>=72MHz"` / `"尺寸(inch)<=2"` 数值范围（>= <= > <，自动按 facet 取值展开，带单位换算）
+  - `"值@param_13056"` 直接给编码
+  - 另支持 `"品牌=WCH(沁恒)"`、`"封装=QFN-32(4x4)"` 以名取值
+  - 多个 `--param` 之间为 AND；**取值/编码非法会直接报错（退出码 1），不会静默返回空**
 - 不知参数名/可选值先跑 `--facets`（列出品牌、封装、各参数编码与可选值）。
-- `--limit` 上限 30；`total` 封顶约 500（接口特性）。
+- `--limit` 上限 30。**`total` 封顶显示 500，且分页约只能取到 1500 条**——大分类务必先用 `--param`/`--brand`/`--minprice` 收窄，输出会带 `capped`/`note` 提示。
+- 注意：facet 能力筛选会漏掉「能力达标但未标注」的料（如某 I2S 功放「通道数=-」），关键件需用 `search`/`part` 复核。
 
 ## substitute — 替代料
 ```bash

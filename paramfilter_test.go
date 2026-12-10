@@ -1,0 +1,118 @@
+package main
+
+import "testing"
+
+func TestParseNumber(t *testing.T) {
+	cases := []struct {
+		in   string
+		want float64
+		dim  string
+		ok   bool
+	}{
+		{"72MHz", 72, "freq", true},
+		{"1GHz", 1000, "freq", true},
+		{"72000kHz", 72, "freq", true},
+		{"8KB", 8, "mem", true},
+		{"1MB", 1024, "mem", true},
+		{"8192B", 8, "mem", true},
+		{"500mW", 0.5, "power", true},
+		{"2", 2, "plain", true},
+		{"-40℃", 0, "", false}, // 无法解析（带非支持单位）
+	}
+	for _, c := range cases {
+		num, dim, _, ok := parseNumber(c.in)
+		if ok != c.ok {
+			t.Errorf("parseNumber(%q) ok=%v want %v", c.in, ok, c.ok)
+			continue
+		}
+		if ok && (num != c.want || dim != c.dim) {
+			t.Errorf("parseNumber(%q)=%v,%s want %v,%s", c.in, num, dim, c.want, c.dim)
+		}
+	}
+}
+
+func TestExpandRange(t *testing.T) {
+	vals := []string{"-", "48MHz", "72MHz", "100MHz", "160MHz", "1GHz"}
+	got, err := expandRange(vals, ">=", "72MHz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"72MHz", "100MHz", "160MHz", "1GHz"}
+	if len(got) != len(want) {
+		t.Fatalf("expandRange >=72MHz got %v want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("expandRange >=72MHz got %v want %v", got, want)
+		}
+	}
+
+	mem := []string{"2KB", "8KB", "20KB", "64B"}
+	got2, _ := expandRange(mem, ">=", "8KB")
+	if len(got2) != 2 || got2[0] != "8KB" || got2[1] != "20KB" {
+		t.Fatalf("expandRange >=8KB got %v", got2)
+	}
+
+	// 单位不匹配应报错
+	if _, err := expandRange(vals, ">=", "8KB"); err == nil {
+		t.Fatal("expected unit mismatch error")
+	}
+}
+
+func testResolver() *paramResolver {
+	return newParamResolver(&Facets{
+		Params: []ParamFacet{
+			{ParameterName: "CPU内核", ParameterCode: "param_13056", ParameterValueList: []string{"ARM Cortex-M3", "RISC-V4C", "STM8"}},
+			{ParameterName: "CPU最大主频", ParameterCode: "param_31011_n", ParameterValueList: []string{"48MHz", "72MHz", "100MHz"}},
+		},
+		Brands:    []FacetItem{{Label: "WCH(沁恒)", Value: "74"}},
+		Standards: []FacetItem{{Label: "QFN-32(4x4)", Value: "QFN-32(4x4)"}},
+	})
+}
+
+func TestResolveParamExprs(t *testing.T) {
+	r := testResolver()
+
+	// 名=值 单值
+	p, _, _, err := r.resolveParamExprs([]string{"CPU内核=RISC-V4C"})
+	if err != nil || len(p) != 1 || p[0] != "RISC-V4C@param_13056" {
+		t.Fatalf("单值: %v %v", p, err)
+	}
+
+	// 名=值 多值 OR（逗号）
+	p, _, _, err = r.resolveParamExprs([]string{"CPU内核=RISC-V4C,STM8"})
+	if err != nil || p[0] != "RISC-V4C@param_13056$STM8@param_13056" {
+		t.Fatalf("多值: %v %v", p, err)
+	}
+
+	// 范围 >=
+	p, _, _, err = r.resolveParamExprs([]string{"CPU最大主频>=72MHz"})
+	if err != nil || p[0] != "72MHz@param_31011_n$100MHz@param_31011_n" {
+		t.Fatalf("范围: %v %v", p, err)
+	}
+
+	// 直接编码透传
+	p, _, _, err = r.resolveParamExprs([]string{"RISC-V4C@param_13056"})
+	if err != nil || p[0] != "RISC-V4C@param_13056" {
+		t.Fatalf("编码透传: %v %v", p, err)
+	}
+
+	// 品牌 / 封装
+	_, brands, stds, err := r.resolveParamExprs([]string{"品牌=WCH(沁恒)", "封装=QFN-32(4x4)"})
+	if err != nil || len(brands) != 1 || brands[0] != "74" || len(stds) != 1 || stds[0] != "QFN-32(4x4)" {
+		t.Fatalf("品牌封装: %v %v %v", brands, stds, err)
+	}
+
+	// 非法取值 -> 报错
+	if _, _, _, err := r.resolveParamExprs([]string{"CPU内核=ARM Cortex-M7"}); err == nil {
+		t.Fatal("期望非法取值报错")
+	}
+	// 不存在参数 -> 报错
+	if _, _, _, err := r.resolveParamExprs([]string{"GPU核=X"}); err == nil {
+		t.Fatal("期望未知参数报错")
+	}
+	// 不存在品牌 -> 报错
+	if _, _, _, err := r.resolveParamExprs([]string{"品牌=不存在的品牌"}); err == nil {
+		t.Fatal("期望未知品牌报错")
+	}
+}

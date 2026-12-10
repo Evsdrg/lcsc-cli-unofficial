@@ -28,6 +28,12 @@ func failEmpty() int {
 	return 2
 }
 
+// failUsage 打印参数/用法错误到 stderr，返回退出码 1。
+func failUsage(format string, args ...interface{}) int {
+	fmt.Fprintf(os.Stderr, "参数错误: "+format+"\n", args...)
+	return 1
+}
+
 // firstPrice 返回首档价格文本。
 func firstPrice(pl []PriceBreak) string {
 	if len(pl) == 0 {

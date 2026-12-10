@@ -1,0 +1,352 @@
+package main
+
+import (
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// 立创列表接口的硬边界（实测）。
+const (
+	// listTotalCap 是列表接口 total 字段的显示封顶值；真实总数可能更多。
+	listTotalCap = 500
+	// listFetchLimit 是分页大约能取到的条数上限（page50≈1500），再往后返回空。
+	listFetchLimit = 1500
+)
+
+// paramResolver 汇总一个分类的筛选面，用于把人类可读的 --param 表达式
+// 解析成接口参数，并校验取值。
+type paramResolver struct {
+	params    []ParamFacet
+	brands    []FacetItem
+	standards []FacetItem
+	total     int
+}
+
+func newParamResolver(f *Facets) *paramResolver {
+	return &paramResolver{params: f.Params, brands: f.Brands, standards: f.Standards, total: f.Total}
+}
+
+func (r *paramResolver) findParam(name string) *ParamFacet {
+	for i := range r.params {
+		if r.params[i].ParameterName == name {
+			return &r.params[i]
+		}
+	}
+	for i := range r.params {
+		if strings.Contains(r.params[i].ParameterName, name) {
+			return &r.params[i]
+		}
+	}
+	return nil
+}
+
+// rangeExpr 是范围表达式，如 ">=72MHz"。
+type rangeExpr struct{ op, val string }
+
+// resolveParamExprs 把 --param 表达式解析为接口参数与品牌/封装过滤。
+//
+// 支持四种写法（可重复，跨表达式为 AND）：
+//   - "名=值"         单值筛选，按参数名自动解析编码
+//   - "名=值1,值2"     多值 OR
+//   - "名>=值"/"名<=值" 数值范围（主频/RAM/尺寸 等），按 facet 取值列表展开
+//   - "值@编码"        直接给参数编码
+//
+// 另支持 "品牌=名称"、"封装=规格" 两种以名取值的过滤。
+func (r *paramResolver) resolveParamExprs(raw []string) (params, brands, standards []string, err error) {
+	for _, expr := range raw {
+		expr = strings.TrimSpace(expr)
+		if expr == "" {
+			continue
+		}
+
+		// 1) 直接给编码：值@param_xxx
+		if strings.Contains(expr, "@param_") {
+			val, code := splitAtCode(expr)
+			if e := r.validateValueCode(code, val); e != nil {
+				return nil, nil, nil, e
+			}
+			params = append(params, expr)
+			continue
+		}
+
+		// 2) 数值范围：名>=值 / 名<=值 / 名>值 / 名<值
+		if name, re, ok := splitRange(expr); ok {
+			pf := r.findParam(name)
+			if pf == nil {
+				return nil, nil, nil, fmt.Errorf("找不到参数 %q（可用 filter --catalog <id> --facets 查看参数名）", name)
+			}
+			vals, e := expandRange(pf.ParameterValueList, re.op, re.val)
+			if e != nil {
+				return nil, nil, nil, fmt.Errorf("参数 %q 范围 %s%s: %w", name, re.op, re.val, e)
+			}
+			if len(vals) == 0 {
+				return nil, nil, nil, fmt.Errorf("参数 %q 没有满足 %s%s 的取值", name, re.op, re.val)
+			}
+			codes := make([]string, len(vals))
+			for i, v := range vals {
+				codes[i] = v + "@" + pf.ParameterCode
+			}
+			params = append(params, strings.Join(codes, "$"))
+			continue
+		}
+
+		// 3) 名=值
+		name, val, ok := splitEq(expr)
+		if !ok {
+			return nil, nil, nil, fmt.Errorf("参数格式错误: %q（应为 名=值 / 名>=值 / 值@编码）", expr)
+		}
+
+		// 品牌 / 封装 特例：以名称取值
+		if isBrandName(name) {
+			for _, bn := range strings.Split(val, ",") {
+				bn = strings.TrimSpace(bn)
+				if bn == "" {
+					continue
+				}
+				code, ok := r.brandCode(bn)
+				if !ok {
+					return nil, nil, nil, fmt.Errorf("找不到品牌 %q（可用 filter --catalog <id> --facets 查看品牌名，示例: %s）", bn, r.sampleBrands(6))
+				}
+				brands = append(brands, code)
+			}
+			continue
+		}
+		if isPackageName(name) {
+			for _, pv := range strings.Split(val, ",") {
+				if s := strings.TrimSpace(pv); s != "" {
+					standards = append(standards, s)
+				}
+			}
+			continue
+		}
+
+		// 参数名=值（支持逗号多值 OR）
+		pf := r.findParam(name)
+		if pf == nil {
+			return nil, nil, nil, fmt.Errorf("找不到参数 %q（可用 filter --catalog <id> --facets 查看参数名）", name)
+		}
+		var codes []string
+		for _, v := range strings.Split(val, ",") {
+			v = strings.TrimSpace(v)
+			if v == "" {
+				continue
+			}
+			if !sliceContains(pf.ParameterValueList, v) {
+				return nil, nil, nil, fmt.Errorf("参数 %q 无取值 %q；可选: %s", name, v, sampleVals(pf.ParameterValueList, 8))
+			}
+			codes = append(codes, v+"@"+pf.ParameterCode)
+		}
+		if len(codes) == 0 {
+			return nil, nil, nil, fmt.Errorf("参数 %q 缺少取值", name)
+		}
+		params = append(params, strings.Join(codes, "$"))
+	}
+	return params, brands, standards, nil
+}
+
+// validateValueCode 校验「值@编码」：编码必须是该分类已有参数，取值须在候选列表内。
+func (r *paramResolver) validateValueCode(code, val string) error {
+	var pf *ParamFacet
+	for i := range r.params {
+		if r.params[i].ParameterCode == code {
+			pf = &r.params[i]
+			break
+		}
+	}
+	if pf == nil {
+		if len(r.params) == 0 {
+			return nil // 拿不到 facet 时不做校验，避免误报
+		}
+		return fmt.Errorf("未知参数编码 %q（该分类无此参数；用 --facets 查看可用参数）", code)
+	}
+	if val != "" && len(pf.ParameterValueList) > 0 && !sliceContains(pf.ParameterValueList, val) {
+		return fmt.Errorf("参数 %q 无取值 %q；可选: %s", pf.ParameterName, val, sampleVals(pf.ParameterValueList, 8))
+	}
+	return nil
+}
+
+func (r *paramResolver) brandCode(name string) (string, bool) {
+	for _, b := range r.brands {
+		if b.Label == name {
+			return b.Value, true
+		}
+	}
+	return "", false
+}
+
+func (r *paramResolver) sampleBrands(n int) string {
+	var out []string
+	for _, b := range r.brands {
+		if b.Label == "" {
+			continue
+		}
+		out = append(out, b.Label)
+		if len(out) >= n {
+			break
+		}
+	}
+	return strings.Join(out, " / ")
+}
+
+// splitAtCode 拆出 "值" 与 "param_xxx" 编码。
+func splitAtCode(expr string) (val, code string) {
+	i := strings.LastIndex(expr, "@param_")
+	if i < 0 {
+		return expr, ""
+	}
+	return strings.TrimSpace(expr[:i]), expr[i+1:]
+}
+
+// splitRange 识别范围表达式，返回 参数名 与 (op, 阈值)。
+func splitRange(expr string) (string, rangeExpr, bool) {
+	for _, op := range []string{">=", "<=", ">", "<"} {
+		if i := strings.Index(expr, op); i > 0 {
+			return strings.TrimSpace(expr[:i]), rangeExpr{op, strings.TrimSpace(expr[i+len(op):])}, true
+		}
+	}
+	return "", rangeExpr{}, false
+}
+
+// splitEq 拆分 "名=值"（此时已排除 >= <= > <）。
+func splitEq(expr string) (name, val string, ok bool) {
+	i := strings.Index(expr, "=")
+	if i <= 0 {
+		return "", "", false
+	}
+	return strings.TrimSpace(expr[:i]), strings.TrimSpace(expr[i+1:]), true
+}
+
+func isBrandName(name string) bool {
+	switch name {
+	case "品牌", "品牌名", "brand", "Brand", "厂家", "厂商":
+		return true
+	}
+	return false
+}
+
+func isPackageName(name string) bool {
+	switch name {
+	case "封装", "封装规格", "package", "Package", "standard", "Standard":
+		return true
+	}
+	return false
+}
+
+// expandRange 在 facet 取值列表里挑出满足数值条件的取值。
+// 阈值可带单位（72MHz / 8KB / 2）；同量纲统一换算后比较。
+func expandRange(vals []string, op, tstr string) ([]string, error) {
+	tnum, tdim, tok, ok := parseNumber(tstr)
+	if !ok {
+		return nil, fmt.Errorf("无法解析阈值 %q（例: 72MHz / 8KB / 2）", tstr)
+	}
+	// 推断该参数的量纲（取第一个带单位的可解析值）
+	dim := ""
+	for _, v := range vals {
+		if _, d, _, ok := parseNumber(v); ok && d != "plain" {
+			dim = d
+			break
+		}
+	}
+	if tok && dim != "" && tdim != dim {
+		return nil, fmt.Errorf("阈值单位(%s)与参数量纲(%s)不匹配", tdim, dim)
+	}
+	var out []string
+	for _, v := range vals {
+		num, _, _, ok := parseNumber(v)
+		if !ok {
+			continue
+		}
+		var match bool
+		switch op {
+		case ">=":
+			match = num >= tnum
+		case ">":
+			match = num > tnum
+		case "<=":
+			match = num <= tnum
+		case "<":
+			match = num < tnum
+		}
+		if match {
+			out = append(out, v)
+		}
+	}
+	return out, nil
+}
+
+var numRe = regexp.MustCompile(`^(-?[\d.]+)\s*([A-Za-zΩ%]+)?$`)
+
+// parseNumber 解析带单位的数值，归一化到各量纲的基准单位。
+// 返回 (基准数值, 量纲, 是否带单位, 是否可解析)。纯数字量纲为 "plain"。
+func parseNumber(s string) (float64, string, bool, bool) {
+	s = strings.TrimSpace(s)
+	m := numRe.FindStringSubmatch(s)
+	if m == nil {
+		return 0, "", false, false
+	}
+	x, err := strconv.ParseFloat(m[1], 64)
+	if err != nil {
+		return 0, "", false, false
+	}
+	switch m[2] {
+	case "":
+		return x, "plain", false, true
+	case "kHz":
+		return x * 0.001, "freq", true, true
+	case "MHz":
+		return x, "freq", true, true
+	case "GHz":
+		return x * 1000, "freq", true, true
+	case "B", "Byte":
+		return x / 1024, "mem", true, true
+	case "KB":
+		return x, "mem", true, true
+	case "MB":
+		return x * 1024, "mem", true, true
+	case "GB":
+		return x * 1024 * 1024, "mem", true, true
+	case "mW":
+		return x * 0.001, "power", true, true
+	case "W":
+		return x, "power", true, true
+	case "mV":
+		return x * 0.001, "volt", true, true
+	case "V":
+		return x, "volt", true, true
+	case "kΩ":
+		return x * 1000, "ohm", true, true
+	case "Ω":
+		return x, "ohm", true, true
+	case "%":
+		return x, "pct", true, true
+	case "bit":
+		return x, "bit", true, true
+	default:
+		return x, "unit:" + m[2], true, true
+	}
+}
+
+func sliceContains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func sampleVals(list []string, n int) string {
+	var out []string
+	for _, v := range list {
+		if v == "" || v == "-" {
+			continue
+		}
+		out = append(out, v)
+		if len(out) >= n {
+			break
+		}
+	}
+	return strings.Join(out, " / ")
+}
