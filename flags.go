@@ -31,6 +31,8 @@ type flags struct {
 	all      bool
 	what     string
 	price    bool
+	leaf     bool
+	raw      bool
 }
 
 type flagKind int
@@ -59,6 +61,8 @@ var flagSpecs = map[string]flagSpec{
 	"list":     {kindBool, func(f *flags, _ string) { f.list = true }},
 	"all":      {kindBool, func(f *flags, _ string) { f.all = true }},
 	"price":    {kindBool, func(f *flags, _ string) { f.price = true }},
+	"leaf":     {kindBool, func(f *flags, _ string) { f.leaf = true }},
+	"raw":      {kindBool, func(f *flags, _ string) { f.raw = true }},
 	"limit":    {kindInt, func(f *flags, v string) { f.limit, _ = strconv.Atoi(v) }},
 	"page":     {kindInt, func(f *flags, v string) { f.page, _ = strconv.Atoi(v) }},
 	"sort":     {kindInt, func(f *flags, v string) { f.sort, _ = strconv.Atoi(v) }},

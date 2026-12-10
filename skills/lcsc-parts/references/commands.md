@@ -63,6 +63,6 @@ lcsc-cli bom [文件|-] [--qty N] [--json]     # 每行 "C编号 [数量]"，省
 
 ## catalogs — 分类树
 ```bash
-lcsc-cli catalogs [--match 名称] [--json]
+lcsc-cli catalogs [--match 名称] [--leaf] [--json]
 ```
-查 `filter --catalog` 需要的分类 id。
+查 `filter --catalog` 需要的分类 id。`--match` 支持口语别名（TFT→LCD显示屏、GPS/北斗→卫星定位模块、功放→音频功率放大器、麦克风→咪头/麦克风、WiFi、蓝牙、mcu 等），也支持内部名。`--leaf` 只列 `count>0` 的叶子（可作 `--catalog`）。`--json` 同样按 `--match` 过滤。

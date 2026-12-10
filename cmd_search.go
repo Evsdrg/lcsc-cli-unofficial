@@ -55,6 +55,44 @@ type searchRow struct {
 	PriceText     string       `json:"-"`
 }
 
+// productRow 是 filter 输出用的统一产品行，字段与 search/part/bom 对齐。
+type productRow struct {
+	Code          string       `json:"code"`
+	Model         string       `json:"model"`
+	Brand         string       `json:"brand"`
+	Package       string       `json:"package"`
+	CatalogID     int64        `json:"catalogId"`
+	CatalogName   string       `json:"catalogName"`
+	Stock         int64        `json:"stock"`
+	StockUnit     string       `json:"stockUnit"`
+	StockJS       int64        `json:"stockJs,omitempty"`
+	StockGD       int64        `json:"stockGd,omitempty"`
+	PackageUnit   string       `json:"packageUnit,omitempty"`
+	PackageNumber int64        `json:"packageNumber,omitempty"`
+	MinBuyNumber  int64        `json:"minBuyNumber,omitempty"`
+	Weight        float64      `json:"weight,omitempty"`
+	ProductCycle  string       `json:"productCycle,omitempty"`
+	Coupon        couponView   `json:"coupon"`
+	PriceBreaks   []PriceBreak `json:"priceBreaks"`
+}
+
+type couponView struct {
+	Amount    float64 `json:"amount"`
+	Threshold float64 `json:"threshold"`
+}
+
+func toProductRow(p Product) productRow {
+	return productRow{
+		Code: p.Code, Model: p.Model, Brand: p.BrandName, Package: p.Standard,
+		CatalogID: p.CatalogID, CatalogName: p.CatalogName,
+		Stock: p.TotalStock, StockUnit: p.StockUnit, StockJS: p.JsWarehouseStock, StockGD: p.GdWarehouseStock,
+		PackageUnit: p.PackageUnit, PackageNumber: p.PackageNumber, MinBuyNumber: p.MinWholeNumber,
+		Weight: p.ProductWeight, ProductCycle: p.ProductCycle,
+		Coupon:      couponView{Amount: p.CouponAmount, Threshold: p.CouponThreshold},
+		PriceBreaks: p.PriceList,
+	}
+}
+
 // enrichSearch 对搜索结果按 catalog 回查 list 接口补全库存/价格。
 func enrichSearch(ctx context.Context, c *Client, query string, items []SearchProduct, f flags) []searchRow {
 	catalogs := map[int64]bool{}
@@ -131,7 +169,16 @@ func cmdFilter(ctx context.Context, c *Client, f flags) int {
 	}
 
 	if f.json {
-		out := map[string]interface{}{"total": total, "capped": capped, "hasMore": hasMore, "products": prods}
+		out := map[string]interface{}{"total": total, "capped": capped, "hasMore": hasMore}
+		if f.raw {
+			out["products"] = prods // 原始字段（兼容旧输出）
+		} else {
+			rows := make([]productRow, len(prods))
+			for i, p := range prods {
+				rows[i] = toProductRow(p)
+			}
+			out["products"] = rows
+		}
 		if note != "" {
 			out["note"] = note
 		}

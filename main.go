@@ -19,7 +19,7 @@ const usage = `lcsc-cli — 立创商城元器件查询（非官方第三方工�
   lcsc-cli eda <C编号|型号> [--what symbol|footprint|both] [--out 目录]
                                             导出 EasyEDA 符号/封装 JSON
   lcsc-cli filter --catalog <id> [条件...] 按分类+条件筛选（品牌/封装/参数/价格/包装）
-  lcsc-cli catalogs [--match 名称]         查看分类树（找 catalog id）
+  lcsc-cli catalogs [--match 名称] [--leaf]  查看分类树（--match 支持口语别名; --leaf 仅列可用叶子）
   lcsc-cli bom [文件] [--qty N]            批量查 BOM（每行 C编号 [数量]；- 或省略读 stdin）
   lcsc-cli login --from-browser [会话]     从已登录浏览器导入 Cookie（复用登录态）
   lcsc-cli logout                          清除登录 Cookie
@@ -46,6 +46,7 @@ const usage = `lcsc-cli — 立创商城元器件查询（非官方第三方工�
   --param "封装=规格"    按封装名筛选，如 "封装=QFN-32(4x4)"
   --minprice <元> --maxprice <元>   价格区间
   --facets               附带输出可选筛选项（品牌/封装/参数取值）
+  --raw                  filter 的 --json 返回原始字段（不统一为精简字段）
 
 退出码: 0 成功; 1 用法/参数错误; 2 未查到; 3 接口/网络错误
 `
