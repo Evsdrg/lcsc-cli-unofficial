@@ -42,4 +42,8 @@ make dist     # 交叉编译 5 平台
 
 ## 说明
 
-非官方只读接口，仅供个人研究自用，请遵守立创商城服务条款。
+本项目使用非官方只读接口访问立创商城数据；接口与数据归立创商城所有，使用时请遵守其服务条款。
+
+## 许可证
+
+以 [Apache License 2.0](LICENSE) 发布（SPDX：`Apache-2.0`），详见 [NOTICE](NOTICE)。第三方依赖许可声明见 [THIRD-PARTY](THIRD-PARTY)。
